@@ -1,21 +1,21 @@
 {
   "by_category": {
-    "agent_app": 424,
+    "agent_app": 431,
     "skill": 10
   },
   "by_execution_class": {
     "BACKGROUND_AUTONOMOUS": 4,
     "CREDENTIALLED": 62,
-    "LOCAL_READ_ONLY": 309,
-    "MCP_OR_CONNECTOR": 51,
+    "LOCAL_READ_ONLY": 312,
+    "MCP_OR_CONNECTOR": 55,
     "REFERENCE_ONLY": 2,
     "SELF_MODIFYING": 6
   },
   "by_source_type": {
     "external_reference": 2,
-    "upstream_internal": 432
+    "upstream_internal": 439
   },
-  "entries": 434,
+  "entries": 441,
   "schema_version": 1,
-  "upstream_commit": "4bf51ab704fb2c5b3803cd5191b30d7dcdb51dc2"
+  "upstream_commit": "7f37f354fe0d34b1985747f423192c2e8b8ed1f0"
 }
