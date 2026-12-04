@@ -11,37 +11,31 @@
   ],
   "catalog_by_source_type": {
     "external_reference": 2,
-    "upstream_internal": 432
+    "upstream_internal": 439
   },
-  "catalog_entry_count": 434,
-  "commit": "4bf51ab704fb2c5b3803cd5191b30d7dcdb51dc2",
-  "excluded_bytes": 50649024,
-  "excluded_files": 19,
+  "catalog_entry_count": 441,
+  "commit": "b3b6915e897d44f2721144ba325d317938eb8cc0",
+  "excluded_bytes": 44914748,
+  "excluded_files": 2,
   "exclusion_policy_version": 1,
-  "included_bytes": 39430805,
-  "included_files": 1957,
-  "inconsistencies": [
-    {
-      "detail": "empty_or_missing",
-      "kind": "license_metadata",
-      "name": "first-reader"
-    }
-  ],
+  "included_bytes": 36118221,
+  "included_files": 1995,
+  "inconsistencies": [],
   "license": "Apache-2.0",
   "ref": "main",
   "schema_version": 1,
   "snapshot_statistics": {
-    "blobs": 1976,
+    "blobs": 1997,
     "canonical_skills": 7,
-    "code_files": 996,
+    "code_files": 1018,
     "compose_files": 1,
-    "dependency_manifests": 194,
+    "dependency_manifests": 200,
     "dockerfiles": 8,
     "env_examples": 65,
-    "mcp_related": 139,
-    "readmes": 223,
+    "mcp_related": 146,
+    "readmes": 226,
     "skill_md": 10,
-    "tree_entries": 2531
+    "tree_entries": 2557
   },
   "upstream_repository": "Shubhamsaboo/awesome-llm-apps",
   "upstream_url": "https://github.com/Shubhamsaboo/awesome-llm-apps.git"
