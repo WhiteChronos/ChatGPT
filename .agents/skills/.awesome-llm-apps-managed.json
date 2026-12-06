@@ -1,11 +1,5 @@
 {
-  "inconsistencies": [
-    {
-      "detail": "empty_or_missing",
-      "kind": "license_metadata",
-      "name": "first-reader"
-    }
-  ],
+  "inconsistencies": [],
   "managed_skills": [
     {
       "broad_filesystem_access": false,
@@ -72,5 +66,5 @@
     }
   ],
   "source": "Shubhamsaboo/awesome-llm-apps",
-  "upstream_commit": "4bf51ab704fb2c5b3803cd5191b30d7dcdb51dc2"
+  "upstream_commit": "6927eee5c8d460b17bf44c05915d15ca9bd94098"
 }
