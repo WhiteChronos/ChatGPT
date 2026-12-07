@@ -90,3 +90,7 @@ Default project convention:
 - circles on isometric planes remain projected ellipses/isocircles.
 
 Reject the ISO when the measured projected axes do not pass the 30/90/150 gate.
+
+
+## CAD/BIM library integration
+Consult `cad-library-memory` for the exact geometry master and verified revision. Preserve R9 and existing visibility/continuity gates. The true-length factor applies only to isometric 2D linework; never scale STEP/OBJ/IFC/RFA by that factor. After QA, register DXF and master files by SHA-256 in the authorized private catalog. Use `bim-family-engineering` for 3D/BIM outputs.

@@ -116,3 +116,11 @@ Before publication:
 - run `scripts/validate_dxf_filename.py` on every published DXF.
 
 STOP publication if any DXF fails the compact filename gate.
+
+
+### G8 — Private CAD/BIM library and format publication
+- Before creating a new object, use `skills/cad-library-memory` to query a verified private catalog for exact manufacturer/model/variant and revision. Recover original bytes with verified SHA-256, never substitute similar models. Historical records without files stay pending.
+- Preserve existing manufacturer authority, R9 ISO and compact filename gates. Register each delivered format and QA evidence under an immutable revision; separate integrity from technical acceptance. Never promote reference or test records to production.
+- Use `skills/bim-family-engineering` for OBJ/IFC/RFA. Keep the same STEP/BREP master; do not apply the 2D isometric drawing factor to 3D geometry. Validate dimensions, mesh, units, classification, properties and documented connectors separately. IFC backend, Revit host and native family load test are mandatory for claims of those outputs.
+- Use `skills/cad-dwf-publication` for DWF; a genuine exporter and visual validation are required. Never rename DXF or OBJ to other formats.
+- Store the operational catalog, files, recovery reports and private memory only in authorized private storage. This public GitHub tree contains generic code/workflow and an empty example index only. See `docs/CAD_BIM_PLUGIN_SYNC.md`.

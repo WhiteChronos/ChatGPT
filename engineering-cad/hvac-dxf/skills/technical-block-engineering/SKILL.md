@@ -182,3 +182,7 @@ Rules:
 - keep the full human-readable description in `INDICE_DXF.csv`, `INDICE_DXF.txt` and the manifest;
 - do not repeat words such as TRANSMISSOR, INSTRUMENTO or VISTA when the short type/artifact token already identifies them;
 - run `scripts/validate_dxf_filename.py` before publication.
+
+
+## Private library and BIM routing
+Before generating a model, consult the sibling `cad-library-memory` skill and verify exact identity, revision, source class and stored file hashes. Recover only when fit for the task; otherwise create a new revision. Keep reference and test records separate. For BIM/OBJ/RFA use `bim-family-engineering`; for DWF use `cad-dwf-publication`. Register actual files and QA in authorized private storage; do not commit the operational library to the public repository. Preserve the existing manufacturer and compact name rules.

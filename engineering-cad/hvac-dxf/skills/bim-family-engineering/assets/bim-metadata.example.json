@@ -1,0 +1,5 @@
+{
+  "id":"FAB_MODELO_VARIANTE", "revision":"R01", "manufacturer":"", "model":"", "description":"", "source_class":"REFERENCIA_PROJETO", "sources":[],
+  "ifc_class":null, "ifc_class_basis":null, "revit_category":null, "revit_template":null, "revit_version":null,
+  "dimensions_documented_mm":null, "origin_basis":null, "axis_basis":null, "type_parameters":[], "instance_parameters":[], "connectors":[], "connectors_status":"PENDENTE", "loin_status":"PENDENTE", "qa_status":"PENDENTE"
+}

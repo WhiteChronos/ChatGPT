@@ -1,0 +1,5 @@
+interface:
+  display_name: CAD Block DXF / DWF
+  short_description: Criar blocos CAD e publicar DWF
+policy:
+  allow_implicit_invocation: true

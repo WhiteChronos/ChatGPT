@@ -27,3 +27,6 @@ Nao inventar geometria. A cadeia obrigatoria e:
 - `CAD_FABRICANTE`: CAD/BIM nativo do fabricante ou copia de catalogo tecnico autorizado
 - `RECONSTRUCAO_FICHA`: redesenho a partir de desenho dimensional oficial
 - `REFERENCIA_PROJETO`: familia/envelope de projeto; nao usar para interferencia ou fabricacao
+
+## CAD/BIM plugin integration (v1.1)
+The existing CAD pipeline is extended with `skills/cad-library-memory`, `skills/bim-family-engineering` and `skills/cad-dwf-publication`. See [source integration](docs/CAD_BIM_PLUGIN_SYNC.md) and [canonical workflow](docs/WORKFLOW.md). The actual CAD library and project files must stay in private authorized storage; this public repository contains reusable software only.
