@@ -1,0 +1,5 @@
+# Private runtime storage must stay outside the public repository.
+assets/datacenter/
+assets/RECOVERY_REPORT.json
+*.private.json
+__pycache__/

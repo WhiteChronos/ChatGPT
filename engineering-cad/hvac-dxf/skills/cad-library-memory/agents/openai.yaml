@@ -1,0 +1,5 @@
+interface:
+  display_name: "Biblioteca CAD BIM"
+  short_description: "Catalogar, verificar e recuperar blocos e familias versionados"
+policy:
+  allow_implicit_invocation: true

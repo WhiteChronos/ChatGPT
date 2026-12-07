@@ -1,0 +1,5 @@
+interface:
+  display_name: "Familias BIM e OBJ"
+  short_description: "Modelos STEP, OBJ, IFC e familias Revit com proveniencia e QA"
+policy:
+  allow_implicit_invocation: true
