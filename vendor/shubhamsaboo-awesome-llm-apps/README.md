@@ -50,31 +50,6 @@ Works with Claude, Gemini, GPT, DeepSeek, Llama, Qwen and other open-source mode
   </tr>
 </table>
 
-## 🙏 Thanks to our sponsors
-
-<table align="center" cellpadding="16" cellspacing="12">
-  <tr>
-    <td align="center">
-      <a href="https://www.tinyfish.ai/ambassadors?utm_source=github&utm_medium=affiliate&utm_campaign=community-launch-marketing-2026q3&utm_term=awesomellmapps" target="_blank" rel="noopener" title="TinyFish">
-        <img src="docs/banner/sponsors/tinyfish_community.png" alt="TinyFish Community Programs: join the Students and Ambassadors programs" width="500">
-      </a>
-      <br>
-      <a href="https://www.tinyfish.ai/ambassadors?utm_source=github&utm_medium=affiliate&utm_campaign=community-launch-marketing-2026q3&utm_term=awesomellmapps" target="_blank" rel="noopener" style="text-decoration: none; color: #333; font-weight: bold; font-size: 18px;">
-        TinyFish
-      </a>
-    </td>
-    <td align="center">
-      <a href="https://sponsorunwindai.com/" title="Become a Sponsor">
-        <img src="docs/banner/sponsor_awesome_llm_apps.png" alt="Become a Sponsor" width="500">
-      </a>
-      <br>
-      <a href="https://sponsorunwindai.com/" style="text-decoration: none; color: #333; font-weight: bold; font-size: 18px;">
-        Become a Sponsor
-      </a>
-    </td>
-  </tr>
-</table>
-
 ## 🚀 Run one now
 
 Give your coding agent a new skill in 10 seconds:
@@ -110,6 +85,21 @@ streamlit run travel_agent.py
 *   [🧠 Advisor Orchestrator Worker](agent_skills/advisor-orchestrator-worker/) - Meta Loop with Claude Fable 5.1 as advisor, GPT-6 Astra as orchestrator, and Gemini 3.8 Flash as worker
 *   [🎙️ Thinking Out Loud](agent_skills/thinking-out-loud/) - Echoes a voice ramble back as a scannable brief, with the model's guesses quarantined and your reversals flagged
 *   [♾️ Self-Improving Agent Skills](agent_skills/self-improving-agent-skills/) - Automatically optimize agent skills using Gemini and ADK
+
+### 🔌 Coding Agent Plugins
+
+*Full-featured plugins bundling MCP servers, Agent Skills, and CLIs for Antigravity, Claude Code, Codex, and Cursor.*
+
+*   [🎬 Open Capture](plugins/open-capture/) - Let your coding agent record UI changes, edit them into crisp demo videos or Before/After comparisons with privacy redactions, and get them ready for your PR
+
+### 🛠️ Standalone Apps & Tools
+
+*Standalone web apps, creative tools, browser extensions, and agent playbooks for everyday workflows.*
+
+*   [✏️ ExcaliFlow - Hand-Drawn Diagrams with Live Animated Flows & MCP App](advanced_llm_apps/excaliflow/) - Sketch system architectures and AI agent workflows as a standalone studio or an interactive MCP App for MCP Apps–compatible clients
+*   [🪡 Needle - A New Way to Find](advanced_llm_apps/needle/) - Search webpages by meaning and highlight the strongest source sentence, using a Chrome extension powered by TypeSafe Jev
+*   [🌀 Ripple - Change One Thing, Find What Else Needs to Change](advanced_llm_apps/ripple/) - Find related inconsistencies and suggested fixes as you edit a Google Doc, using TypeSafe Jev and Gemini
+*   [📺 Take Back Your TV](advanced_llm_apps/take-back-your-tv/) - Give a coding agent one file and it swaps your smart TV's ad-filled home screen for your own photos
 
 ### 🌱 Starter AI Agents
 
@@ -222,6 +212,8 @@ streamlit run travel_agent.py
 *   [🌍 AI Travel Planner MCP Agent](mcp_ai_agents/ai_travel_planner_mcp_agent_team) - Itineraries built on live Airbnb and Google Maps data
 *   [🔀 Multi-MCP Agent Router](mcp_ai_agents/multi_mcp_agent_router/) - Specialist agents, each wired to its own MCP server
 *   [🔌 OpenAI Remote MCP Tool Bridge](mcp_ai_agents/openai_remote_mcp_bridge/) - Connect OpenAI function calling directly to a remote MCP server
+*   [📦 Dependency Upgrade Advisor](mcp_ai_agents/dependency_upgrade_advisor/) - See what an upgrade breaks, from library docs and GitHub repos over MCP
+*   [✏️ ExcaliFlow MCP App](advanced_llm_apps/excaliflow/) - Interactive hand-drawn animated architecture diagrams rendered directly inside any MCP Apps–compatible client (Claude, ChatGPT, Antigravity, VS Code, etc.)
 
 ### 📀 RAG (Retrieval Augmented Generation)
 
@@ -248,13 +240,6 @@ streamlit run travel_agent.py
 *   [🖼️ Vision RAG](rag_tutorials/vision_rag/) - Ask questions about images and PDF pages with Embed-4
 *   [🩺 RAG Failure Diagnostics Clinic](rag_tutorials/rag_failure_diagnostics_clinic/) - Find out why your RAG pipeline is wrong, systematically
 *   [🕸️ Knowledge Graph RAG with Citations](rag_tutorials/knowledge_graph_rag_citations/) - Multi-hop answers with verifiable source attribution
-
-### 🔎 AI Browser Tools
-
-*Small tools that bring AI into everyday browsing.*
-
-*   [🪡 Needle - A New Way to Find](advanced_llm_apps/needle/) - Search webpages by meaning and highlight the strongest source sentence, using a Chrome extension powered by TypeSafe Jev
-*   [🌀 Ripple - Change One Thing, Find What Else Needs to Change](advanced_llm_apps/ripple/) - Find related inconsistencies and suggested fixes as you edit a Google Doc, using TypeSafe Jev and Gemini
 
 ### 💾 LLM Apps with Memory
 

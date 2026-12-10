@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 
 from agno.agent import Agent
 from agno.run.agent import RunOutput
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.tools import tool
 import requests
 from dotenv import load_dotenv
@@ -33,12 +33,23 @@ def search_recipes(ingredients: str, diet_type: Optional[str] = None) -> Dict:
         "ignorePantry": True
     }
     if diet_type:
-        params["diet"] = diet_type
+        # findByIngredients does not support a diet filter. Complex search does,
+        # and fillIngredients preserves the used/missing ingredient response fields.
+        url = "https://api.spoonacular.com/recipes/complexSearch"
+        params = {
+            "apiKey": SPOONACULAR_API_KEY,
+            "includeIngredients": ingredients,
+            "diet": diet_type,
+            "fillIngredients": True,
+            "number": 5,
+            "ignorePantry": True,
+        }
     
     try:
         response = requests.get(url, params=params, timeout=15)
         response.raise_for_status()
-        recipes = response.json()
+        data = response.json()
+        recipes = data.get('results', []) if diet_type else data
         
         detailed_recipes = []
         for recipe in recipes[:3]:
@@ -62,7 +73,7 @@ def search_recipes(ingredients: str, diet_type: Optional[str] = None) -> Dict:
             "recipes": detailed_recipes,
             "total_found": len(recipes)
         }
-    except:
+    except Exception:
         return {"error": "Recipe search failed"}
 
 @tool
@@ -126,7 +137,7 @@ def analyze_nutrition(recipe_name: str) -> Dict:
             "sodium": sodium,
             "health_insights": health_insights
         }
-    except:
+    except Exception:
         return {"error": "Nutrition analysis failed"}
 
 @tool
@@ -175,7 +186,10 @@ def estimate_costs(ingredients: List[str], servings: int = 4) -> Dict:
 
 @tool
 def create_meal_plan(dietary_preference: str = "balanced", people: int = 2, days: int = 7, budget: str = "moderate") -> Dict:
-    """Create comprehensive weekly meal plan with nutrition and shopping list."""
+    """Create comprehensive weekly meal plan (1-7 days) with nutrition and shopping list."""
+    # The plan covers at most one week (day_names below), so clamp days to 1-7.
+    # Otherwise days > 7 divides 7 days of totals by days, and days <= 0 divides by zero.
+    days = max(1, min(int(days), 7))
     
     meals = {
         "breakfast": [
@@ -273,7 +287,7 @@ def create_meal_plan(dietary_preference: str = "balanced", people: int = 2, days
 async def create_agent():
     agent = Agent(
         name="MealPlanningExpert",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-6.1-terra"),
         tools=[search_recipes, analyze_nutrition, estimate_costs, create_meal_plan, DuckDuckGoTools()],
         instructions=dedent("""\
             You are an expert meal planning assistant. Provide detailed, helpful responses:

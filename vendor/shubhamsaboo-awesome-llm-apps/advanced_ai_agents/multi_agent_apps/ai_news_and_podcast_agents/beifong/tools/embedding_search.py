@@ -13,13 +13,13 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 
 
 def l2_distance_to_cosine_similarity(distance: float) -> float:
-    """Convert FAISS L2 distance to cosine similarity for unit-normalized embeddings.
+    """Convert FAISS squared L2 distance to cosine similarity for unit vectors.
 
     OpenAI text-embedding-3 vectors are length-1, so:
         ||a - b||^2 = 2 - 2 * cos(a, b)
         cos(a, b) = 1 - ||a - b||^2 / 2
     """
-    similarity = 1.0 - (float(distance) ** 2) / 2.0
+    similarity = 1.0 - float(distance) / 2.0
     return float(max(0.0, min(1.0, similarity)))
 
 
@@ -135,7 +135,17 @@ def embedding_search(agent: Agent, prompt: str) -> str:
         result_article_ids = [item[3] for item in results_with_metrics]
         if not result_article_ids:
             return "No high-quality semantic matches found (threshold: 85%). Continuing with other search methods."
-        results = get_article_details(tracking_db_path, result_article_ids)
+        articles_by_id = {
+            article["id"]: article
+            for article in get_article_details(tracking_db_path, result_article_ids)
+        }
+        # SQL IN does not retain the vector search order. Keep the best match
+        # first, and omit articles removed after the index was built.
+        results = [
+            articles_by_id[article_id]
+            for article_id in dict.fromkeys(result_article_ids)
+            if article_id in articles_by_id
+        ]
         source_ids = [result.get("source_id") for result in results if result.get("source_id")]
         source_names = get_source_names(source_ids)
         formatted_results = []
