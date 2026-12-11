@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/cee07380-d3dc-45f4-ad26-7d944ba9c32b
 - **Database**: [Qdrant](https://qdrant.tech/)
 - **Models**:
   - Embeddings: [Google Gemini API (embedding-001)](https://ai.google.dev/gemini-api/docs/embeddings)
-  - Chat: [Google Gemini API (gemini-2.0-flash)](https://ai.google.dev/gemini-api/docs/models/gemini#gemini-2.0-flash)
+  - Chat: [Google Gemini API (gemini-3.8-flash)](https://ai.google.dev/gemini-api/docs/models)
 - **Blogs Loader**: [Langchain WebBaseLoader](https://python.langchain.com/docs/integrations/document_loaders/web_base/)
 - **Document Splitter**: [RecursiveCharacterTextSplitter](https://python.langchain.com/v0.1/docs/modules/data_connection/document_transformers/recursive_text_splitter/)
 - **User Interface (UI)**: [Streamlit](https://docs.streamlit.io/)
@@ -43,6 +43,19 @@ https://github.com/user-attachments/assets/cee07380-d3dc-45f4-ad26-7d944ba9c32b
    - Paste your Google API Key in the sidebar.
    - Paste the blog link.
    - Enter your query about the blog post.
+
+## Offline Tests
+
+After installing the requirements, run from the repository root:
+
+```bash
+python -m unittest discover -s rag_tutorials/ai_blog_search -p 'test_graph_answers.py' -v
+```
+
+These tests execute the application's compiled LangGraph, including retrieval,
+relevance grading, query rewriting, and final answer extraction. Model replies
+and the retriever's document source are local fixtures; no API keys or running
+Qdrant service are needed.
 
 ## :mailbox: Connect With Me
 <img align="right" src="https://media.giphy.com/media/2HtWpp60NQ9CU/giphy.gif" alt="handshake gif" width="150">

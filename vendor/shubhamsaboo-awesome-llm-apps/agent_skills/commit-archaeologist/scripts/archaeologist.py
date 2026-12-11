@@ -34,25 +34,22 @@ def git(repo, args, required=True):
     """Run a read-only git command and return stdout."""
     try:
         result = subprocess.run(
-            ["git", "-C", repo, *args],
+            ["git", "--literal-pathspecs", "-C", repo, *args],
             capture_output=True,
-            text=True,
-            # Decode git output as UTF-8. With text=True and no encoding, Python
-            # uses the locale default (cp1252 on Windows), which raises
-            # UnicodeDecodeError on non-Latin-1 bytes in commit messages or file
-            # content (emoji, em-dashes, …).
-            encoding="utf-8",
-            errors="replace",
             timeout=30,
         )
     except FileNotFoundError as exc:
         raise ArchaeologistError("git is not installed or is not on PATH") from exc
     except subprocess.TimeoutExpired as exc:
         raise ArchaeologistError("git command timed out") from exc
+    # Explicit UTF-8 decoding avoids locale-dependent failures on Windows and
+    # preserves carriage returns in NUL-delimited paths (text mode changes them).
+    stdout = result.stdout.decode("utf-8", errors="replace")
+    stderr = result.stderr.decode("utf-8", errors="replace")
     if result.returncode != 0 and required:
-        detail = result.stderr.strip() or result.stdout.strip() or "git command failed"
+        detail = stderr.strip() or stdout.strip() or "git command failed"
         raise ArchaeologistError(detail)
-    return result.stdout if result.returncode == 0 else ""
+    return stdout if result.returncode == 0 else ""
 
 
 def normalize_inputs(repo_arg, file_arg):
@@ -113,7 +110,8 @@ def history_hashes(repo, path, line_range):
     else:
         output = git(
             repo,
-            ["log", "--format=%H", "--no-patch", "--follow", "--", path],
+            ["log", "--format=%H", "--no-patch", "--follow",
+             "--diff-merges=first-parent", "--", path],
         )
     newest_first = [line.strip() for line in output.splitlines() if line.strip()]
     hashes = []
@@ -145,24 +143,36 @@ def classify_message(subject, body):
     return "other"
 
 
-def changed_file_details(repo, commit_hash):
+def changed_file_details(repo, commit_hash, is_merge=False):
+    if is_merge:
+        output = git(
+            repo,
+            ["diff-tree", "-c", "--no-commit-id", "--name-only", "-z", "-r",
+             commit_hash, "--"],
+        )
+        return sorted({path for path in output.split("\0") if path}), []
     output = git(
         repo,
         [
-            "diff-tree", "--root", "--no-commit-id", "--name-status", "-r",
+            "diff-tree", "--root", "--no-commit-id", "--name-status", "-z", "-r",
             "-M", commit_hash, "--",
         ],
     )
     paths = set()
     renames = []
-    for line in output.splitlines():
-        fields = line.split("\t")
-        if len(fields) >= 3 and fields[0].startswith("R"):
-            old_path, new_path = fields[1], fields[2]
-            paths.update((old_path, new_path))
-            renames.append({"from": old_path, "to": new_path})
-        elif len(fields) >= 2:
-            paths.add(fields[-1])
+    fields = iter(output.split("\0"))
+    for status in fields:
+        if not status:
+            continue
+        path = next(fields)
+        if status.startswith(("R", "C")):
+            new_path = next(fields)
+            paths.add(new_path)
+            if status.startswith("R"):
+                paths.add(path)
+                renames.append({"from": path, "to": new_path})
+        else:
+            paths.add(path)
     return sorted(paths), renames
 
 
@@ -189,14 +199,15 @@ def intent_signals(commit_hash, subject, body):
 
 
 def read_commit(repo, commit_hash):
-    fmt = "%H%x00%an%x00%ae%x00%aI%x00%s%x00%b"
+    fmt = "%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b"
     raw = git(repo, ["show", "-s", "--format=%s" % fmt, commit_hash]).rstrip("\n")
-    parts = raw.split("\x00", 5)
-    if len(parts) != 6:
+    parts = raw.split("\x00", 6)
+    if len(parts) != 7:
         raise ArchaeologistError("could not parse commit metadata for %s" % commit_hash)
-    full_hash, author, email, date, subject, body = parts
+    full_hash, parents, author, email, date, subject, body = parts
+    is_merge = len(parents.split()) > 1
     signals = intent_signals(full_hash, subject, body)
-    files, renames = changed_file_details(repo, full_hash)
+    files, renames = changed_file_details(repo, full_hash, is_merge)
     return {
         "hash": full_hash,
         "short_hash": full_hash[:12],
@@ -209,7 +220,7 @@ def read_commit(repo, commit_hash):
         "changed_files": files,
         "renames": renames,
         "intent_signals": [signal["type"] for signal in signals],
-    }, signals
+    }, signals, is_merge
 
 
 def blame_authors(repo, path, line_range):
@@ -299,10 +310,30 @@ def build_report(repo, path, line_range):
     hashes = history_hashes(repo, path, line_range)
     timeline = []
     signals = []
+    merges = set()
     for commit_hash in hashes:
-        entry, commit_signals = read_commit(repo, commit_hash)
+        entry, commit_signals, is_merge = read_commit(repo, commit_hash)
         timeline.append(entry)
         signals.extend(commit_signals)
+        if is_merge:
+            merges.add(commit_hash)
+    if not line_range:
+        retained = []
+        historical_path = path
+        for entry in reversed(timeline):
+            if entry["hash"] in merges and not git(
+                repo,
+                ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", "-r",
+                 entry["hash"], "--", historical_path],
+            ):
+                continue
+            retained.append(entry)
+            for rename in entry["renames"]:
+                if rename["to"] == historical_path:
+                    historical_path = rename["from"]
+        timeline = list(reversed(retained))
+        retained_hashes = {entry["hash"] for entry in timeline}
+        signals = [signal for signal in signals if signal["commit"] in retained_hashes]
     threshold, co_changed, aliases = summarize_co_changes(path, timeline)
     return {
         "region": {

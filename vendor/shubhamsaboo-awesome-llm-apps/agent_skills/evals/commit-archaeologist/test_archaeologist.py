@@ -129,6 +129,165 @@ def run(repo, *args, file_path="src/calculator.py"):
     )
 
 
+def check_quoted_paths(root, label, old_path, new_path, companion):
+    repo = os.path.join(root, label)
+    os.makedirs(repo)
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Ada Archaeologist")
+    git(repo, "config", "user.email", EMAIL)
+    git(repo, "config", "core.quotePath", "true")
+    commit(repo, "2026-01-01T10:00:00+0000", "feat: add module", {
+        old_path: "value = 1\n", companion: "First notes.\n",
+    })
+    commit(repo, "2026-01-02T10:00:00+0000", "fix: update module", {
+        old_path: "value = 2\n", companion: "Updated notes.\n",
+    })
+    git(repo, "mv", old_path, new_path)
+    git(repo, "commit", "-m", "refactor: rename module")
+
+    result = run(repo, "--json", file_path=new_path)
+    check(label + ": report exits cleanly", result.returncode == 0, result.stderr)
+    if result.returncode != 0:
+        return
+    report = json.loads(result.stdout)
+    check(
+        label + ": changed files preserve literal names",
+        set(report["introduced_by"]["changed_files"]) == {old_path, companion},
+        str(report["introduced_by"]["changed_files"]),
+    )
+    check(
+        label + ": rename preserves both paths",
+        report["timeline"][-1]["renames"] == [{"from": old_path, "to": new_path}],
+        str(report["timeline"][-1]["renames"]),
+    )
+    check(
+        label + ": historical aliases include the original name",
+        set(report["region"]["historical_paths"]) == {old_path, new_path},
+        str(report["region"]["historical_paths"]),
+    )
+    check(
+        label + ": only the companion is a repeated co-change",
+        [(item["file"], item["count"]) for item in report["co_changed"]]
+        == [(companion, 2)],
+        str(report["co_changed"]),
+    )
+
+
+def check_literal_pathspecs(root):
+    repo = os.path.join(root, "literal-pathspecs")
+    os.makedirs(repo)
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Ada Archaeologist")
+    git(repo, "config", "user.email", EMAIL)
+    introduced = commit(repo, "2026-01-01T10:00:00+0000", "feat: add draft", {
+        "src/[draft].py": "value = 1\n",
+    })
+    commit(repo, "2026-01-02T10:00:00+0000", "feat: unrelated module", {
+        "src/d.py": "other = 2\n",
+    })
+    updated = commit(repo, "2026-01-03T10:00:00+0000", "fix: update draft", {
+        "src/[draft].py": "value = 3\n",
+    })
+    result = run(repo, "--json", file_path="src/[draft].py")
+    report = json.loads(result.stdout) if result.returncode == 0 else {}
+    check("literal bracket filename excludes glob-matched commits",
+          result.returncode == 0
+          and [item["hash"] for item in report.get("timeline", [])] == [introduced, updated],
+          result.stderr or str(report.get("timeline")))
+    missing = run(repo, "--json", file_path="src/[d].py")
+    check("a pattern matching another tracked file is not a tracked filename",
+          missing.returncode != 0 and "not tracked" in missing.stderr,
+          missing.stderr)
+
+
+def check_merge_resolution(root):
+    repo = os.path.join(root, "merge-resolution")
+    os.makedirs(repo)
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Ada Archaeologist")
+    git(repo, "config", "user.email", EMAIL)
+    commit(repo, "2026-01-01T10:00:00+0000", "feat: add target", {
+        "target.txt": "original\n", "companion.txt": "original notes\n",
+    })
+    main_branch = git(repo, "branch", "--show-current")
+    git(repo, "checkout", "-qb", "topic")
+    topic = commit(repo, "2026-01-02T10:00:00+0000", "fix: topic approach", {
+        "target.txt": "topic\n",
+        "topic-only.txt": "inherited from the topic branch\n",
+    })
+    git(repo, "checkout", "-q", main_branch)
+    main_change = commit(repo, "2026-01-03T10:00:00+0000", "fix: main approach", {
+        "target.txt": "main\n",
+    })
+    merge = subprocess.run(
+        ["git", "merge", "--no-ff", "topic", "-m", "Merge topic"],
+        cwd=repo, capture_output=True, text=True,
+    )
+    if merge.returncode != 1 or not git(repo, "ls-files", "-u"):
+        raise RuntimeError("fixture must produce a real merge conflict")
+    resolved = commit(repo, "2026-01-04T10:00:00+0000", "Merge topic: workaround #99", {
+        "target.txt": "resolved\n", "companion.txt": "resolution notes\n",
+    })
+
+    for mode, args in [("file", []), ("lines", ["--lines", "1-1"])]:
+        result = run(repo, *args, "--json", file_path="target.txt")
+        check(mode + ": merge report exits cleanly", result.returncode == 0, result.stderr)
+        if result.returncode != 0:
+            continue
+        report = json.loads(result.stdout)
+        hashes = [entry["hash"] for entry in report["timeline"]]
+        check(mode + ": conflict resolution is retained exactly once", hashes.count(resolved) == 1)
+        check(mode + ": both parent histories remain visible", {topic, main_change}.issubset(hashes))
+        entry = next((entry for entry in report["timeline"] if entry["hash"] == resolved), {})
+        check(mode + ": resolution records actual changed files",
+              set(entry.get("changed_files", [])) == {"target.txt", "companion.txt"})
+        check(mode + ": merge intent reaches the report",
+              any(signal["commit"] == resolved and signal["evidence"] == "#99"
+                  for signal in report["intent_signals"]))
+        check(mode + ": resolution companion reaches co-change evidence",
+              [(item["file"], item["count"]) for item in report["co_changed"]]
+              == [("companion.txt", 2)])
+
+    git(repo, "mv", "target.txt", "renamed.txt")
+    git(repo, "commit", "-m", "refactor: rename resolved file")
+    renamed = run(repo, "--json", file_path="renamed.txt")
+    report = json.loads(renamed.stdout) if renamed.returncode == 0 else {}
+    check("renamed file retains its earlier conflict resolution",
+          renamed.returncode == 0
+          and resolved in [entry["hash"] for entry in report.get("timeline", [])],
+          renamed.stderr)
+
+
+def check_clean_merge(root):
+    repo = os.path.join(root, "clean-merge")
+    os.makedirs(repo)
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Ada Archaeologist")
+    git(repo, "config", "user.email", EMAIL)
+    introduced = commit(repo, "2026-01-01T10:00:00+0000", "feat: add target", {
+        "target.txt": "original\n",
+    })
+    main_branch = git(repo, "branch", "--show-current")
+    git(repo, "checkout", "-qb", "topic")
+    topic = commit(repo, "2026-01-02T10:00:00+0000", "fix: update target", {
+        "target.txt": "updated\n", "helper.txt": "topic helper\n",
+    })
+    git(repo, "checkout", "-q", main_branch)
+    git(repo, "merge", "--no-ff", "topic", "-m", "Merge pull request #7")
+
+    result = run(repo, "--json", file_path="target.txt")
+    check("clean merge: report exits cleanly", result.returncode == 0, result.stderr)
+    if result.returncode != 0:
+        return
+    report = json.loads(result.stdout)
+    check("clean merge: timeline contains only original file changes",
+          [entry["hash"] for entry in report["timeline"]] == [introduced, topic])
+    check("clean merge: companion co-change count is not inflated",
+          report["co_changed"] == [], str(report["co_changed"]))
+    check("clean merge: merge-only intent does not enter the report",
+          not any(signal["evidence"] == "#7" for signal in report["intent_signals"]))
+
+
 def main():
     root = tempfile.mkdtemp(prefix="commit-archaeologist-eval-")
     try:
@@ -232,6 +391,22 @@ def main():
             "line range" in invalid.stderr.lower() and "traceback" not in invalid.stderr.lower(),
             invalid.stderr,
         )
+
+        print("merge conflict resolution:")
+        check_merge_resolution(root)
+        print("clean merge:")
+        check_clean_merge(root)
+
+        print("quoted filenames:")
+        check_literal_pathspecs(root)
+        check_quoted_paths(
+            root, "unicode", "src/café.py", "src/résumé.py", "docs/使用说明.md",
+        )
+        if os.name != "nt":
+            check_quoted_paths(
+                root, "control-characters", "src/tab\tand\nnewline.py",
+                'src/quote"and\\slash\r.py', "docs/notes\tand\r\n.md",
+            )
 
         print()
         if all(checks):
