@@ -11,6 +11,13 @@ const { spawnSync } = require('child_process');
 const preDispatcher = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'pre-bash-dispatcher.js');
 const postDispatcher = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'post-bash-dispatcher.js');
 
+// The post-Bash dispatcher appends to ~/.claude/bash-commands.log and
+// ~/.claude/cost-tracker.log, so runs get an empty home instead of the
+// developer's real one unless a test passes its own HOME.
+const ISOLATED_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-home-'));
+const ISOLATED_HOME_ENV = { HOME: ISOLATED_HOME, USERPROFILE: ISOLATED_HOME };
+process.on('exit', () => fs.rmSync(ISOLATED_HOME, { recursive: true, force: true }));
+
 function test(name, fn) {
   try {
     fn();
@@ -29,6 +36,7 @@ function runScript(scriptPath, input, env = {}) {
     encoding: 'utf8',
     env: {
       ...process.env,
+      ...ISOLATED_HOME_ENV,
       ...env,
     },
     timeout: 10000,
@@ -53,6 +61,40 @@ function runTests() {
     assert.strictEqual(result.stdout, '', 'Blocking hook should not pass through stdout');
   })) passed++; else failed++;
 
+  if (test('safety decisions inspect the original command before a dev rewrite', () => {
+    const hooksDir = path.dirname(preDispatcher);
+    const code = `
+const gate = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'gateguard-fact-force.js'))});
+const rewrite = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'auto-tmux-dev.js'))});
+let seen;
+let rewrites = 0;
+gate.run = raw => {
+  seen = JSON.parse(raw).tool_input.command;
+  return { stdout: JSON.stringify({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'fixture gate'
+  } }), exitCode: 0 };
+};
+rewrite.run = raw => {
+  rewrites++;
+  const input = JSON.parse(raw);
+  return JSON.stringify({ ...input, tool_input: { ...input.tool_input, command: 'fixture rewritten command' } });
+};
+const { runPreBash } = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'bash-hook-dispatcher.js'))});
+const result = runPreBash(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev && npm test' } }));
+process.stdout.write(JSON.stringify({ result, seen, rewrites }));
+`;
+    const result = spawnSync(process.execPath, ['-e', code], {
+      encoding: 'utf8', cwd: hooksDir, timeout: 10000,
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ECC_HOOK_PROFILE: 'standard',
+        ECC_HOOKS_ENABLED: 'true', ECC_DISABLED_HOOKS: '', ECC_HOOK_CONFIG: '', ECC_BLOCK_DESTRUCTIVE: '' },
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.strictEqual(output.seen, 'npm run dev && npm test');
+    assert.strictEqual(output.rewrites, 0, 'a denied command must never reach the rewriter');
+    assert.strictEqual(JSON.parse(output.result.output).hookSpecificOutput.permissionDecision, 'deny');
+  })) passed++; else failed++;
+
   if (test('pre dispatcher emits no stdout for a plain command (regression: issue #2239)', () => {
     // A pass-through command (no sub-hook adds context) must NOT echo the
     // input event back to stdout — Claude Code validates hook stdout against
@@ -61,6 +103,63 @@ function runTests() {
     const result = runScript(preDispatcher, input, { ECC_HOOK_PROFILE: 'standard' });
     assert.strictEqual(result.status, 0);
     assert.strictEqual(result.stdout, '', `Pass-through must emit empty stdout, got: ${result.stdout}`);
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher emits no stdout for a newline-terminated plain command', () => {
+    // Claude Code ends the stdin payload with '\n'. auto-tmux-dev re-serializes
+    // the event without it, which must not count as a rewrite.
+    const input = `${JSON.stringify({ tool_input: { command: 'ls -la' } })}\n`;
+    const result = runScript(preDispatcher, input, { ECC_HOOK_PROFILE: 'standard' });
+    assert.strictEqual(result.status, 0);
+    assert.strictEqual(result.stdout, '', `Pass-through must emit empty stdout, got: ${result.stdout}`);
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher emits a rewritten command as hookSpecificOutput.updatedInput', () => {
+    // auto-tmux-dev rewrites dev-server commands only when tmux is on PATH, so
+    // a stub tmux keeps the test independent of the machine.
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-bin-'));
+    try {
+      const stub = path.join(binDir, 'tmux');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(stub, 0o755);
+      const input = `${JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev', description: 'start' } })}\n`;
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'standard',
+        ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force',
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout);
+      assert.deepStrictEqual(Object.keys(output), ['hookSpecificOutput'], `Expected only hookSpecificOutput, got: ${result.stdout}`);
+      assert.strictEqual(output.hookSpecificOutput.hookEventName, 'PreToolUse');
+      assert.match(output.hookSpecificOutput.updatedInput.command, process.platform === 'win32' ? /^start "DevServer / : /tmux new-session -d/);
+      assert.strictEqual(output.hookSpecificOutput.updatedInput.description, 'start', 'updatedInput replaces the whole input, so other fields must be kept');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher keeps a rewrite when another hook adds context', () => {
+    if (process.platform === 'win32') return; // tmux-reminder is Unix-only
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-bin-'));
+    try {
+      const stub = path.join(binDir, 'tmux');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(stub, 0o755);
+      const input = `${JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev && npm test' } })}\n`;
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'strict',
+        ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force',
+        TMUX: '',
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout).hookSpecificOutput;
+      assert.match(output.updatedInput.command, /tmux new-session -d/, `Rewrite lost: ${result.stdout}`);
+      assert.ok(output.additionalContext.includes('Consider running in tmux'));
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
   })) passed++; else failed++;
 
   if (test('pre dispatcher fails closed when its configured byte cap truncates input', () => {
@@ -124,6 +223,31 @@ function runTests() {
     assert.strictEqual(disabled.status, 0);
     assert.strictEqual(disabled.stdout, '', 'Disabled hook should emit no stdout (echoing the input event fails hook-output schema validation)');
     assert.ok(!disabled.stderr.includes('Review changes before push'), 'Disabled hook should not emit reminder');
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher keeps a GateGuard deny when an advisory hook also adds context', () => {
+    // In the strict profile the git-push reminder adds additionalContext for
+    // every `git push`, and GateGuard denies a force-push with a
+    // permissionDecision on stdout at exit 0. The advisory note must not
+    // replace the denial.
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-gateguard-'));
+    try {
+      const input = {
+        tool_name: 'Bash',
+        session_id: 'dispatcher-deny-precedence',
+        tool_input: { command: 'git push --force origin main' },
+      };
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'strict',
+        GATEGUARD_STATE_DIR: stateDir,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout).hookSpecificOutput;
+      assert.strictEqual(output.permissionDecision, 'deny', `Expected GateGuard deny, got: ${result.stdout}`);
+      assert.ok(output.permissionDecisionReason.includes('Destructive command'), 'Expected the GateGuard reason');
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
   })) passed++; else failed++;
 
   if (test('pre dispatcher respects hook profiles inside the consolidated path', () => {
