@@ -9,10 +9,12 @@ User request → Claude picks a tool → PreToolUse hook runs → Tool executes 
 ```
 
 - **PreToolUse** hooks run before the tool executes. They can **block** (exit code 2) or **warn** (stderr without blocking).
-- **PostToolUse** hooks run after the tool completes. They can analyze output but cannot block.
+- **PostToolUse** hooks run after the tool completes. They can analyze output and return feedback before Claude continues.
+- **UserPromptSubmit** hooks run before Claude processes a user prompt.
 - **Stop** hooks run after each Claude response.
 - **SessionStart/SessionEnd** hooks run at session lifecycle boundaries.
 - **PreCompact** hooks run before context compaction, useful for saving state.
+- **UserPromptSubmit** hooks run when the user submits a prompt, before Claude sees it. Their JSON output can inject `additionalContext` for the turn (used by `user-prompt:context-gate` to run an end-of-session checkpoint protocol at high context usage). **Enforcement is opt-in**: by default the gate runs in `advisory` mode — completely inert, doing no per-prompt work and suppressing nothing. Setting `ECC_CONTEXT_GATE_MODE=enforce` turns on the protocol: at or above the gate threshold it orders a clean stopping point and a session-scoped checkpoint (written under the handoff dir, never the project root), and the advisory hooks defer — `suggest-compact` and `ecc-context-monitor` suppress their `/compact` suggestions and context warnings (via `scripts/lib/context-gate-state.js`) so the gate owns end-of-session messaging without contradiction. When the gate cannot evaluate usage (missing/unreadable transcript), or is left in advisory mode, those hooks keep their own warnings.
 
 ## Hooks in This Plugin
 
@@ -53,6 +55,7 @@ idempotent updates and safe uninstall. On Windows, the Claude config root is
 | **Pre-commit quality check** | `Bash` | Runs quality checks before `git commit`: lints staged files, validates commit message format when provided via `-m/--message`, detects console.log/debugger/secrets | 2 (blocks critical) / 0 (warns) |
 | **Doc file warning** | `Write` | Warns about non-standard `.md`/`.txt` files (allows README, CLAUDE, CONTRIBUTING, CHANGELOG, LICENSE, SKILL, docs/, skills/); cross-platform path handling | 0 (warns) |
 | **Strategic compact** | `Edit\|Write` | Suggests manual `/compact` at logical intervals (every ~50 tool calls) | 0 (warns) |
+| **Hookify runtime** | `.*` | Evaluates enabled project-local Hookify rules before shell and file tools | 0 (structured warn/block decision) |
 
 ### PostToolUse Hooks
 
@@ -65,14 +68,17 @@ idempotent updates and safe uninstall. On Windows, the Claude config root is
 | **Prettier format** | `Edit` | Auto-formats JS/TS files with Prettier after edits |
 | **TypeScript check** | `Edit` | Runs `tsc --noEmit` after editing `.ts`/`.tsx` files |
 | **console.log warning** | `Edit` | Warns about `console.log` statements in edited files |
+| **Hookify runtime** | `.*` | Evaluates project-local Hookify rules against completed shell and file tools |
 
 ### Lifecycle Hooks
 
 | Hook | Event | What It Does |
 |------|-------|-------------|
 | **Session start** | `SessionStart` | Loads previous context and detects package manager |
+| **Hookify prompt rules** | `UserPromptSubmit` | Evaluates prompt rules before the user prompt reaches Claude |
 | **Plan Canvas sessions** | `SessionStart` | Surfaces open Plan Canvas browser reviews so a fresh session can resume the loop |
 | **Pre-compact** | `PreCompact` | Saves state before context compaction |
+| **Hookify completion rules** | `Stop` | Warns or requests another turn when an enabled completion rule matches |
 | **Console.log audit** | `Stop` | Checks all modified files for `console.log` after each response |
 | **Session summary** | `Stop` | Persists session state when transcript path is available |
 | **Pattern extraction** | `Stop` | Evaluates session for extractable patterns (continuous learning) |
@@ -126,6 +132,12 @@ export ECC_DISABLED_HOOKS="pre:bash:tmux-reminder,post:edit:typecheck"
 # bypass the Bash dispatcher or config-protection checks.
 export ECC_HOOK_INPUT_MAX_BYTES=524288
 
+# Stop waiting for hook input after this many idle milliseconds when the
+# caller never closes stdin (default: 3000; 0 disables the deadline).
+# Input that is not yet a complete JSON object is treated as incomplete, so
+# fail-closed safety hooks block instead of hanging until the harness kills them.
+export ECC_HOOK_INPUT_IDLE_TIMEOUT_MS=1500
+
 # Disable only GateGuard during setup or recovery
 export ECC_GATEGUARD=off
 
@@ -156,6 +168,26 @@ Runtime hook profiles:
 The Claude plugin exposes the same choices as the personal `hooks_enabled` and
 `hook_profile` settings. Run `ecc setup --mode claude-plugin` to install or
 update the plugin and change those preferences.
+
+### Hookify Rule Runtime
+
+ECC loads enabled `.claude/hookify.*.local.md` files directly; no separate
+Hookify plugin or Python runtime is required. Rules support `bash`, `file`,
+`prompt`, `stop`, and `all` events, plus either a simple regex `pattern` or an
+AND-combined `conditions` list. `warn` adds visible context for Claude while
+allowing the action. `block` denies a matching `PreToolUse` call and uses the
+event's blocking decision contract for prompt, post-tool, and stop events.
+
+Rule loading is project-scoped and bounded. Symlinked, oversized, malformed,
+or unsafe-regex rule files are skipped with a diagnostic instead of breaking
+the entire hook chain. Every regex evaluation also has a 25 ms hard timeout.
+Stop rules ignore `stop_hook_active: true` to avoid continuation loops.
+
+Files tracked by Git are disabled by default because opening a repository must
+not activate repository-authored instructions. Locally created, gitignored
+rules continue to work automatically. To review and explicitly trust tracked
+rules, set `ECC_HOOKIFY_ALLOW_TRACKED=1`; messages are still labeled as
+untrusted local rule data when passed to Claude.
 
 ### Writing Your Own Hook
 
@@ -289,3 +321,29 @@ Hook logic is implemented in Node.js scripts for cross-platform behavior on Wind
 - [rules/common/hooks.md](../rules/common/hooks.md) — Hook architecture guidelines
 - [skills/strategic-compact/](../skills/strategic-compact/) — Strategic compaction skill
 - [scripts/hooks/](../scripts/hooks/) — Hook script implementations
+
+### Opt-in TypeScript repair on Stop
+
+The Stop hook can report TypeScript errors in edited files to Claude Code. Set
+`ECC_STOP_BUILD_FIX=1` in the Claude Code environment to also request one
+`/build-fix` attempt for the reported files, followed by another project
+typecheck. With the variable unset or set to another value, the Stop response
+contains only the diagnostics. The agent handles edits and rechecking under its
+current permissions.
+
+The hook consumes its edit list before processing it. Claude Code sets
+`stop_hook_active` on a follow-up Stop, so the hook lets that Stop finish even
+if more edits were made or errors persist. A later turn that edits a file can
+request repair again, including for a pre-existing error in that file.
+
+The Stop response includes up to 10 matching diagnostics across all checked
+projects and up to 4,000 characters including any repair guidance. Each
+diagnostic identifies the edited file's full path, so matching filenames in
+different projects stay distinguishable. A successful compiler run, a timeout,
+a launch failure, or a result without a matching TypeScript error allows Stop
+to finish. An interrupted check or launch failure logs its project and failure
+detail to stderr.
+
+Regression tests exercise the Stop response, compiler result handling, output
+limits, and follow-up guard. They use simulated compiler output. A live Claude
+Code repair and successful recompilation remain unverified.
