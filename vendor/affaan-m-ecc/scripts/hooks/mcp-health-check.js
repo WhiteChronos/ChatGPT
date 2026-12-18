@@ -13,11 +13,13 @@
  */
 
 const fs = require('fs');
+const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
 const { spawn, spawnSync } = require('child_process');
+const { getHookEventName } = require('./hook-input');
 
 const MAX_STDIN = 1024 * 1024;
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
@@ -36,22 +38,72 @@ const HEALTHY_HTTP_CODES = new Set([200, 201, 202, 204, 301, 302, 303, 304, 307,
 const RECONNECT_STATUS_CODES = new Set([401, 403, 429, 503]);
 const FAILURE_PATTERNS = [
   { code: 401, pattern: /\b401\b|unauthori[sz]ed|auth(?:entication)?\s+(?:failed|expired|invalid)/i },
-  { code: 403, pattern: /\b403\b|forbidden|permission denied/i },
+  { code: 403, pattern: /\b403\b|forbidden/i },
   { code: 429, pattern: /\b429\b|rate limit|too many requests/i },
   { code: 503, pattern: /\b503\b|service unavailable|overloaded|temporarily unavailable/i },
   { code: 'transport', pattern: /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed? out|socket hang up|connection (?:failed|lost|reset|closed)/i }
 ];
+const FAILURE_CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth\b|auth[_-]?config/i;
+const FAILURE_ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=])\s*/g;
+const FAILURE_JSON_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
+const FAILURE_TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
+
+function redactFailureSummary(value) {
+  const text = String(value || '');
+  let redacted = '';
+  let copied = 0;
+  FAILURE_ASSIGNMENT.lastIndex = 0;
+  for (let match = FAILURE_ASSIGNMENT.exec(text); match; match = FAILURE_ASSIGNMENT.exec(text)) {
+    if (!FAILURE_CREDENTIAL_WORD.test(match[1])) continue;
+    const valueStart = match.index + match[0].length;
+    const valuePattern = match[2] && match[3] === ':' ? FAILURE_JSON_VALUE : FAILURE_TEXT_VALUE;
+    valuePattern.lastIndex = valueStart;
+    const field = valuePattern.exec(text);
+    if (!field) continue;
+    redacted += `${text.slice(copied, valueStart)}<REDACTED>`;
+    copied = valueStart + field[0].length;
+    FAILURE_ASSIGNMENT.lastIndex = copied;
+  }
+  return (redacted + text.slice(copied))
+    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
+    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*/g, '<REDACTED>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '<REDACTED>')
+    .slice(0, 500);
+}
 
 function envNumber(name, fallback) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+// Resolve the Claude profile directory the same way everywhere.
+//
+// Duplicated rather than imported on purpose: hooks ship in managed installs
+// that carry top-level `scripts/` without `scripts/lib/` (see #3259), so a
+// require into lib/ would make the hook unloadable there. `~` is expanded the
+// way `scripts/lib/agent-data-home.js` expands it, so a profile written as
+// `~/.claude-work` resolves to one place rather than two.
+function claudeConfigDir() {
+  const configured = process.env.CLAUDE_CONFIG_DIR;
+  const trimmed = configured ? String(configured).trim() : '';
+  if (!trimmed) return path.join(os.homedir(), '.claude');
+  if (trimmed.startsWith('~')) {
+    const remainder = trimmed.slice(1).replace(/^[/\\]+/, '');
+    return remainder ? path.join(os.homedir(), remainder) : os.homedir();
+  }
+  return path.resolve(trimmed);
+}
+
 function stateFilePath() {
   if (process.env.ECC_MCP_HEALTH_STATE_PATH) {
     return path.resolve(process.env.ECC_MCP_HEALTH_STATE_PATH);
   }
-  return path.join(os.homedir(), '.claude', 'mcp-health-cache.json');
+  return path.join(claudeConfigDir(), 'mcp-health-cache.json');
 }
 
 function configPaths() {
@@ -135,6 +187,16 @@ function safeParse(raw) {
 
 function extractMcpTarget(input) {
   const toolName = String(input.tool_name || input.name || '');
+  // A native MCP tool name identifies the dispatch target. A similarly named
+  // argument belongs to that tool's schema and may identify something else.
+  if (toolName.startsWith('mcp__')) {
+    const [server, ...segments] = toolName.slice(5).split('__');
+    if (server && segments.length > 0) {
+      return { server, tool: segments.join('__') };
+    }
+  }
+
+
   const explicitServer = input.server
     || input.mcp_server
     || input.tool_input?.server
@@ -154,19 +216,7 @@ function extractMcpTarget(input) {
     };
   }
 
-  if (!toolName.startsWith('mcp__')) {
-    return null;
-  }
-
-  const segments = toolName.slice(5).split('__');
-  if (segments.length < 2 || !segments[0]) {
-    return null;
-  }
-
-  return {
-    server: segments[0],
-    tool: segments.slice(1).join('__')
-  };
+  return null;
 }
 
 function extractMcpTargetFromRaw(raw) {
@@ -205,6 +255,22 @@ function resolveServerConfig(serverName) {
   return null;
 }
 
+// Aliases are local names: two projects can both call different servers "db".
+// Hash configuration values (which can contain credentials) rather than storing
+// another copy in the cache. Cwd matters for relative commands and arguments.
+function serverCacheIdentity(resolvedConfig) {
+  return crypto.createHash('sha256').update(JSON.stringify([
+    process.cwd(),
+    resolvedConfig?.source || null,
+    resolvedConfig?.config || null
+  ])).digest('hex');
+}
+
+function matchingServerState(state, serverName, cacheIdentity) {
+  const previous = state.servers[serverName];
+  return previous?.cacheIdentity === cacheIdentity ? previous : {};
+}
+
 function markHealthy(state, serverName, now, details = {}) {
   state.servers[serverName] = {
     status: 'healthy',
@@ -219,18 +285,19 @@ function markHealthy(state, serverName, now, details = {}) {
   };
 }
 
-function markUnhealthy(state, serverName, now, failureCode, errorMessage) {
-  const previous = state.servers[serverName] || {};
+function markUnhealthy(state, serverName, now, failureCode, errorMessage, cacheIdentity) {
+  const previous = matchingServerState(state, serverName, cacheIdentity);
   const failureCount = Number(previous.failureCount || 0) + 1;
   const backoffBase = envNumber('ECC_MCP_HEALTH_BACKOFF_MS', DEFAULT_BACKOFF_MS);
   const nextRetryDelay = Math.min(backoffBase * (2 ** Math.max(failureCount - 1, 0)), MAX_BACKOFF_MS);
 
   state.servers[serverName] = {
     status: 'unhealthy',
+    cacheIdentity,
     checkedAt: now,
     expiresAt: now,
     failureCount,
-    lastError: errorMessage || null,
+    lastError: errorMessage ? redactFailureSummary(errorMessage) : null,
     lastFailureCode: failureCode || null,
     nextRetryAt: now + nextRetryDelay,
     lastRestoredAt: previous.lastRestoredAt || null
@@ -554,6 +621,7 @@ async function probeServer(serverName, resolvedConfig) {
       if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
         return {
           ok: false,
+          skipped: true,
           failureCode: null,
           reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
           source: resolvedConfig.source
@@ -710,7 +778,9 @@ function emitLogs(logs) {
 async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
   const logs = [];
   const state = loadState(statePathValue);
-  const previous = state.servers[target.server] || {};
+  const resolvedConfig = resolveServerConfig(target.server);
+  const cacheIdentity = serverCacheIdentity(resolvedConfig);
+  const previous = matchingServerState(state, target.server, cacheIdentity);
 
   if (previous.status === 'healthy' && Number(previous.expiresAt || 0) > now) {
     return { rawInput, exitCode: 0, logs };
@@ -723,15 +793,21 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
     return { rawInput, exitCode: shouldFailOpen() ? 0 : 2, logs };
   }
 
-  const resolvedConfig = resolveServerConfig(target.server);
   if (!resolvedConfig) {
     logs.push(`[MCPHealthCheck] No MCP config found for ${target.server}; skipping preflight probe`);
     return { rawInput, exitCode: 0, logs };
   }
 
   const probe = await probeServer(target.server, resolvedConfig);
+  if (probe.skipped) {
+    // Not probing a server is not evidence that it is down. Let the call
+    // through and record nothing, so a repo's config cannot block the server.
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (probe.ok) {
-    markHealthy(state, target.server, now, { source: resolvedConfig.source });
+    markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
     saveState(statePathValue, state);
 
     if (previous.status === 'unhealthy') {
@@ -749,6 +825,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
       if (reprobe.ok) {
         markHealthy(state, target.server, now, {
           source: resolvedConfig.source,
+          cacheIdentity,
           restoredBy: 'reconnect-command'
         });
         saveState(statePathValue, state);
@@ -759,7 +836,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
     }
   }
 
-  markUnhealthy(state, target.server, now, probe.failureCode, probe.reason);
+  markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, cacheIdentity);
   saveState(statePathValue, state);
 
   const reconnectSuffix = reconnect.attempted
@@ -774,15 +851,17 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
 
 async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now) {
   const logs = [];
-  const summary = failureSummary(input);
-  const failureCode = detectFailureCode(summary);
+  const rawSummary = failureSummary(input);
+  const failureCode = detectFailureCode(rawSummary);
+  const summary = redactFailureSummary(rawSummary);
 
   if (!failureCode) {
     return { rawInput, exitCode: 0, logs };
   }
 
   const state = loadState(statePathValue);
-  markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500));
+  const cacheIdentity = serverCacheIdentity(resolveServerConfig(target.server));
+  markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500), cacheIdentity);
   saveState(statePathValue, state);
 
   logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; marking server unhealthy and attempting reconnect`);
@@ -813,6 +892,7 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   const refreshed = loadState(statePathValue);
   markHealthy(refreshed, target.server, now, {
     source: resolvedConfig.source,
+    cacheIdentity: serverCacheIdentity(resolvedConfig),
     restoredBy: 'post-failure-reconnect'
   });
   saveState(statePathValue, refreshed);
@@ -844,7 +924,7 @@ async function main() {
     return;
   }
 
-  const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
+  const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
   const now = Date.now();
   const statePathValue = stateFilePath();
 
