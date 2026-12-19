@@ -2,6 +2,7 @@ import os
 import time
 import signal
 import subprocess
+import threading
 from datetime import datetime
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,19 @@ from db.tasks import (
 running = True
 MAX_WORKERS = 5
 DEFAULT_TASK_TIMEOUT = 3600
+_live_processes = set()
+_process_lock = threading.RLock()
+
+
+def _terminate_task(process):
+    try:
+        if os.name == "posix":
+            # Children may still hold pipes open after their shell has exited.
+            os.killpg(process.pid, signal.SIGTERM)
+        elif process.returncode is None:
+            process.terminate()
+    except ProcessLookupError:
+        pass  # The process/group finished before shutdown reached it.
 
 
 def cleanup_stuck_tasks():
@@ -28,27 +42,16 @@ def cleanup_stuck_tasks():
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT id FROM task_executions 
+                UPDATE task_executions
+                SET end_time = ?, status = 'failed', error_message = ?
                 WHERE status = 'running'
-                LIMIT 100
-                """
+                """,
+                (datetime.now().isoformat(), "Task was interrupted by system shutdown or crash"),
             )
-            running_executions = [dict(row) for row in cursor.fetchall()]
-            if running_executions:
-                print(f"WARNING: Found {len(running_executions)} tasks stuck in 'running' state. Marking as failed.")
-                for execution in running_executions:
-                    execution_id = execution["id"]
-                    error_message = "Task was interrupted by system shutdown or crash"
-                    cursor.execute(
-                        """
-                        UPDATE task_executions
-                        SET end_time = ?, status = ?, error_message = ?
-                        WHERE id = ?
-                        """,
-                        (datetime.now().isoformat(), "failed", error_message, execution_id),
-                    )
-                    print(f"INFO: Marked execution {execution_id} as failed")
-                conn.commit()
+            recovered = cursor.rowcount
+            conn.commit()
+            if recovered:
+                print(f"WARNING: Marked {recovered} interrupted task executions as failed.")
             else:
                 print("INFO: No stuck tasks found")
     except Exception as e:
@@ -57,6 +60,8 @@ def cleanup_stuck_tasks():
 
 
 def execute_task(task_id, command):
+    if not running:
+        return
     tasks_db_path = get_tasks_db_path()
     with db_connection(tasks_db_path) as conn:
         conn.execute("BEGIN EXCLUSIVE TRANSACTION")
@@ -93,6 +98,7 @@ def execute_task(task_id, command):
             print(f"ERROR: Transaction error for task {task_id}: {str(e)}")
             return
     print(f"INFO: Starting task {task_id}: {command}")
+    process = None
     try:
         process = subprocess.Popen(
             command,
@@ -100,7 +106,14 @@ def execute_task(task_id, command):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            start_new_session=os.name == "posix",
         )
+        with _process_lock:
+            _live_processes.add(process)
+            shutdown_requested = not running
+        if shutdown_requested:
+            # A signal can arrive while Popen is still creating the process.
+            _terminate_task(process)
         try:
             stdout, stderr = process.communicate(timeout=DEFAULT_TASK_TIMEOUT)
             if process.returncode == 0:
@@ -112,7 +125,15 @@ def execute_task(task_id, command):
                 error_message = stderr if stderr else f"Process exited with code {process.returncode}"
                 print(f"ERROR: Task {task_id} failed: {error_message}")
         except subprocess.TimeoutExpired:
-            process.kill()
+            if os.name == "posix":
+                # The shell's children also hold the output pipes open. Stop
+                # their process group before draining, even if the shell exited.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # The entire group finished between timeout and cleanup.
+            else:
+                process.kill()
             stdout, stderr = process.communicate()
             status = "failed"
             error_message = f"Task timed out after {DEFAULT_TASK_TIMEOUT} seconds"
@@ -127,6 +148,10 @@ def execute_task(task_id, command):
         update_task_execution(tasks_db_path, execution_id, "failed", error_message)
         timestamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
         update_task_last_run(tasks_db_path, task_id, timestamp)
+    finally:
+        if process is not None:
+            with _process_lock:
+                _live_processes.discard(process)
 
 
 def check_for_tasks():
@@ -165,7 +190,11 @@ def check_missed_tasks():
 def signal_handler(sig, frame):
     global running
     print("INFO: Shutdown signal received, stopping scheduler...")
-    running = False
+    with _process_lock:
+        running = False
+        processes = tuple(_live_processes)
+    for process in processes:
+        _terminate_task(process)
 
 
 def main():

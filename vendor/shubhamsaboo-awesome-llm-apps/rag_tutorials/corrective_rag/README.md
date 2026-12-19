@@ -4,10 +4,10 @@ A sophisticated Retrieval-Augmented Generation (RAG) system that implements a co
 ## Features
 
 - **Smart Document Retrieval**: Uses Qdrant vector store for efficient document retrieval
-- **Document Relevance Grading**: Employs Claude 4.5 sonnet to assess document relevance
+- **Document Relevance Grading**: Employs Claude Sonnet 5.5 to assess document relevance
 - **Query Transformation**: Improves search results by optimizing queries when needed
 - **Web Search Fallback**: Uses Tavily API for web search when local documents aren't sufficient
-- **Multi-Model Approach**: Combines OpenAI embeddings and Claude 4.5 sonnet for different tasks
+- **Multi-Model Approach**: Combines OpenAI embeddings and Claude Sonnet 5.5 for different tasks
 - **Interactive UI**: Built with Streamlit for easy document upload and querying
 
 ## How to Run?
@@ -26,8 +26,8 @@ A sophisticated Retrieval-Augmented Generation (RAG) system that implements a co
 3. **Set Up API Keys**:
    You'll need to obtain the following API keys:
    - [OpenAI API key](https://platform.openai.com/api-keys) (for embeddings)
-   - [Anthropic API key](https://console.anthropic.com/settings/keys) (for Claude 4.5 sonnet as LLM)
-   - [Tavily API key](https://app.tavily.com/home) (for web search)
+   - [Anthropic API key](https://console.anthropic.com/settings/keys) (for Claude Sonnet 5.5 as LLM)
+   - [Tavily API key](https://app.tavily.com/home) (optional, enables web search)
    - Qdrant Cloud Setup
       1. Visit [Qdrant Cloud](https://cloud.qdrant.io/)
       2. Create an account or sign in
@@ -52,7 +52,22 @@ A sophisticated Retrieval-Augmented Generation (RAG) system that implements a co
 - **LangChain**: For RAG orchestration and chains
 - **LangGraph**: For workflow management
 - **Qdrant**: Vector database for document storage
-- **Claude 4.5 sonnet**: Main language model for analysis and generation
+- **Claude Sonnet 5.5**: Main language model for analysis and generation
 - **OpenAI**: For document embeddings
 - **Tavily**: For web search capabilities
 - **Streamlit**: For the user interface
+
+## Web search fallback
+
+If local retrieval returns no documents or the grader rejects any of them, a
+configured Tavily key enables a search with a rewritten query. The final answer
+still uses the original question and combines accepted local documents with
+usable web results. With no key, rewriting and web search are skipped. If no
+evidence remains, the app reports this without calling the answer model.
+
+Run the graph tests from this folder without live services or API keys.
+
+```bash
+uv run --no-project --with langchain-core==0.3.28 --with langgraph==0.2.53 \
+  --with tavily-python==0.5.0 --with tenacity==8.5.0 python -m unittest -v test_web_fallback
+```

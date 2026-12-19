@@ -1,4 +1,3 @@
-import re
 import asyncio
 from textwrap import dedent
 from agno.agent import Agent
@@ -7,10 +6,12 @@ from agno.tools.mcp import MultiMCPTools
 from agno.tools.googlesearch import GoogleSearchTools
 from agno.models.openai import OpenAIChat
 from icalendar import Calendar, Event
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 import streamlit as st
 from datetime import date
 import os
+from itinerary_days import parse_itinerary_days
 
 def generate_ics_content(plan_text: str, start_date: datetime = None) -> bytes:
     """
@@ -31,32 +32,32 @@ def generate_ics_content(plan_text: str, start_date: datetime = None) -> bytes:
         start_date = datetime.today()
 
     # Split the plan into days
-    day_pattern = re.compile(r'Day (\d+)[:\s]+(.*?)(?=Day \d+|$)', re.DOTALL)
-    days = day_pattern.findall(plan_text)
+    days = parse_itinerary_days(plan_text)
 
     if not days:  # If no day pattern found, create a single all-day event with the entire content
         event = Event()
+        event.add('uid', str(uuid4()))
         event.add('summary', "Travel Itinerary")
         event.add('description', plan_text)
         event.add('dtstart', start_date.date())
         event.add('dtend', start_date.date() + timedelta(days=1))
-        event.add("dtstamp", datetime.now())
+        event.add("dtstamp", datetime.now(timezone.utc))
         cal.add_component(event)
     else:
         # Process each day
         for day_num, day_content in days:
-            day_num = int(day_num)
             current_date = start_date + timedelta(days=day_num - 1)
 
             # Create a single event for the entire day
             event = Event()
+            event.add('uid', str(uuid4()))
             event.add('summary', f"Day {day_num} Itinerary")
             event.add('description', day_content.strip())
 
             # Make it an all-day event
             event.add('dtstart', current_date.date())
             event.add('dtend', current_date.date() + timedelta(days=1))
-            event.add("dtstamp", datetime.now())
+            event.add("dtstamp", datetime.now(timezone.utc))
             cal.add_component(event)
 
     return cal.to_ical()
