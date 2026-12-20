@@ -177,12 +177,19 @@ async function asyncTest(name, fn) {
   }
 }
 
+// Hook scripts write session files, compaction logs, learned skills and
+// homunculus data under the home directory, so script runs get an empty home
+// instead of the developer's real one unless a test passes its own HOME.
+const ISOLATED_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-test-home-'));
+const ISOLATED_HOME_ENV = { HOME: ISOLATED_HOME, USERPROFILE: ISOLATED_HOME };
+process.on('exit', () => fs.rmSync(ISOLATED_HOME, { recursive: true, force: true }));
+
 // Run a script and capture output
 function runScript(scriptPath, input = '', env = {}, cwd = process.cwd()) {
   return new Promise((resolve, reject) => {
     const proc = spawn('node', [scriptPath], {
       cwd,
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ...env },
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
@@ -209,7 +216,7 @@ function runShellScript(scriptPath, args = [], input = '', env = {}, cwd = proce
   return new Promise((resolve, reject) => {
     const proc = spawn('bash', [toBashPath(scriptPath), ...args], {
       cwd,
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ...env },
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
@@ -231,6 +238,14 @@ function runShellScript(scriptPath, args = [], input = '', env = {}, cwd = proce
 // Create a temporary test directory
 function createTestDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-test-'));
+}
+
+function fixtureGitOptions(cwd) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (name.toUpperCase().startsWith('GIT_')) delete env[name];
+  }
+  return { cwd, env };
 }
 
 // Clean up test directory
@@ -593,6 +608,56 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('keeps the top copy of each action per scope before applying the instinct cap (#4286)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-distinct-actions-'));
+      const homunculusDir = path.join(isoHome, 'homunculus');
+      const instinctsDir = path.join(homunculusDir, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(instinctsDir, { recursive: true });
+        const projectDir = path.join(homunculusDir, 'projects', 'demo', 'instincts', 'personal');
+        fs.mkdirSync(projectDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(homunculusDir, 'projects.json'),
+          JSON.stringify({ demo: { id: 'demo', root: isoHome } })
+        );
+        const rules = [
+          [instinctsDir, 'a-copy', 0.85, 'Run the tests.'],
+          [instinctsDir, 'b-original', 0.95, 'Run the tests.'],
+          [projectDir, 'project-copy', 0.9, 'Run the tests.'],
+          [instinctsDir, 'c-next', 0.8, 'Run the tests twice.'],
+          [instinctsDir, 'd-extra', 0.75, 'Check the logs.'],
+        ];
+        for (const [dir, id, confidence, action] of rules) {
+          fs.writeFileSync(
+            path.join(dir, `${id}.md`),
+            `---\nid: ${id}\nconfidence: ${confidence}\n---\n## Action\n${action}\n`
+          );
+        }
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome,
+          CLV2_HOMUNCULUS_DIR: homunculusDir,
+          CLAUDE_PROJECT_DIR: isoHome,
+          ECC_MAX_INJECTED_INSTINCTS: '3',
+          ECC_INSTINCT_CONFIDENCE_THRESHOLD: '0.7',
+          ECC_INSTINCT_RELEVANCE_RANKING: 'off',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        const context = getSessionStartAdditionalContext(result.stdout);
+        assert.deepStrictEqual(context.split('\n').filter(line => /^- \[(global|project) /.test(line)), [
+          '- [global 95%] Run the tests.',
+          '- [project 90%] Run the tests.',
+          '- [global 80%] Run the tests twice.',
+        ]);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('honors ECC_INSTINCT_CONFIDENCE_THRESHOLD for injected instincts', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-threshold-'));
       const homunculusDir = path.join(isoHome, 'homunculus');
@@ -629,6 +694,47 @@ async function runTests() {
         assert.ok(hex.stderr.includes('Injecting 4 instinct(s)'), `hex threshold (0x1) should fall back to the 0.7 default and inject the four 0.9 instincts, stderr: ${hex.stderr}`);
       } finally {
         fs.rmSync(isoHome, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('uses the 0.5 fallback for missing or invalid instinct confidence before ranking', async () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-confidence-'));
+      const dir = path.join(home, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const records = [
+          ['missing', null], ['empty', ''], ['high', '1.2'], ['negative', '-0.1'],
+          ['suffix', '0.95oops'], ['percent', '95%'], ['hex', '0x1'], ['overflow', '1e309'],
+          ['zero', '0'], ['decimal', '.8'], ['valid', '"0.95"'], ['full', '1e0'],
+        ];
+        fs.writeFileSync(path.join(dir, 'rules.md'), records.map(([id, score]) => [
+          '---', 'id: ' + id, score === null ? '' : 'confidence: ' + score,
+          '---', '## Action', 'Check ' + id + '.', '',
+        ].join('\n')).join('\n'));
+        const readAt = async threshold => {
+          const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+            HOME: home, USERPROFILE: home, CLV2_HOMUNCULUS_DIR: home,
+            ECC_INSTINCT_CONFIDENCE_THRESHOLD: threshold,
+            ECC_MAX_INJECTED_INSTINCTS: String(records.length),
+          });
+          assert.strictEqual(result.code, 0);
+          return getSessionStartAdditionalContext(result.stdout).split('\n').filter(line => line.startsWith('- [global '));
+        };
+        const trusted = ['- [global 100%] Check full.', '- [global 95%] Check valid.'];
+        assert.deepStrictEqual(await readAt('0.9'), trusted);
+        const aboveFallback = [...trusted, '- [global 80%] Check decimal.'];
+        assert.deepStrictEqual(await readAt('0.5001'), aboveFallback);
+        const atFallback = await readAt('0.5');
+        assert.deepStrictEqual(atFallback.slice(0, 3), aboveFallback);
+        assert.strictEqual(atFallback.length, records.length - 1);
+        assert.ok(atFallback.slice(3).every(line => line.startsWith('- [global 50%] ')));
+        assert.deepStrictEqual(await readAt('0'), [...atFallback, '- [global 0%] Check zero.']);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
       }
     })
   )
@@ -1201,6 +1307,100 @@ async function runTests() {
     passed++;
   else failed++;
 
+  if (
+    await asyncTest('finds console.log in a modified file when the session runs in a subdirectory', async () => {
+      // git reports paths from the repository root, not from the session's directory.
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-log-'));
+      try {
+        const appDir = path.join(repo, 'packages', 'app');
+        fs.mkdirSync(path.join(appDir, 'src'), { recursive: true });
+        execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+        fs.writeFileSync(path.join(appDir, 'src', 'a.ts'), 'export const a = 1;\n');
+        execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+        execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+        fs.writeFileSync(path.join(appDir, 'src', 'a.ts'), 'export const a = 1;\nconsole.log(a);\n');
+
+        const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, appDir);
+        assert.strictEqual(result.code, 0);
+        assert.ok(result.stderr.includes('console.log found in packages/app/src/a.ts'), `Should warn about the file, got: ${result.stderr}`);
+
+        // diff.relative would make git report paths from the session's directory.
+        execFileSync('git', ['config', 'diff.relative', 'true'], fixtureGitOptions(repo));
+        const relative = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, appDir);
+        assert.ok(relative.stderr.includes('console.log found in packages/app/src/a.ts'), `Should warn with diff.relative, got: ${relative.stderr}`);
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('finds console.log in modified files whose names are not ASCII or start with a space', async () => {
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-log-'));
+      try {
+        fs.mkdirSync(path.join(repo, 'src'));
+        // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+        const files = [' lead.ts', 'src/café.ts'];
+        execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\n');
+        execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+        execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\nconsole.log(a);\n');
+
+        const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, repo);
+        assert.strictEqual(result.code, 0);
+        for (const file of files) {
+          assert.ok(result.stderr.includes(`console.log found in ${file}`), `Should warn about ${file}, got: ${result.stderr}`);
+        }
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('uses the session repository despite inherited Git environment overrides', async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-git-env-'));
+      try {
+        const makeRepo = (name, file) => {
+          const repo = path.join(root, name);
+          fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+          execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+          fs.writeFileSync(path.join(repo, 'src', file), 'export const value = 1;\n');
+          execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+          execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+          return repo;
+        };
+        const sessionRepo = makeRepo('session', 'local.ts');
+        const foreignRepo = makeRepo('foreign', 'foreign.ts');
+        fs.writeFileSync(path.join(foreignRepo, 'src', 'foreign.ts'), 'console.log("foreign");\n');
+        const env = {
+          GIT_DIR: path.join(foreignRepo, '.git'),
+          GIT_WORK_TREE: foreignRepo,
+          GIT_INDEX_FILE: path.join(foreignRepo, '.git', 'index')
+        };
+
+        const clean = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', env, sessionRepo);
+        assert.strictEqual(clean.code, 0);
+        assert.ok(!clean.stderr.includes('console.log found'), `foreign repository leaked into hook: ${clean.stderr}`);
+
+        fs.writeFileSync(path.join(sessionRepo, 'src', 'local.ts'), 'console.log("local");\n');
+        const local = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', env, sessionRepo);
+        assert.strictEqual(local.code, 0);
+        assert.ok(local.stderr.includes('console.log found in src/local.ts'), local.stderr);
+        assert.ok(!local.stderr.includes('foreign.ts'), local.stderr);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   // session-end.js tests
   console.log('\nsession-end.js:');
 
@@ -1439,7 +1639,7 @@ async function runTests() {
   if (
     await asyncTest('creates compaction log', async () => {
       await runScript(path.join(scriptsDir, 'pre-compact.js'));
-      const logFile = path.join(getCanonicalSessionsDir(os.homedir()), 'compaction-log.txt');
+      const logFile = path.join(getCanonicalSessionsDir(ISOLATED_HOME), 'compaction-log.txt');
       assert.ok(fs.existsSync(logFile), 'Compaction log should exist');
     })
   )
@@ -2813,6 +3013,23 @@ async function runTests() {
   else failed++;
 
   if (
+    test('hooks.json routes NotebookEdit to the edit-write GateGuard entry only', () => {
+      const hooks = readHooksConfig(path.join(__dirname, '..', '..', 'hooks', 'hooks.json'));
+      const gateRoute = hooks.hooks.PreToolUse.find(entry => entry.id === 'pre:edit-write:gateguard-fact-force');
+      assert.ok(gateRoute, 'edit-write GateGuard route should exist');
+      assert.deepStrictEqual(gateRoute.matcher.split('|').sort(), ['Edit', 'MultiEdit', 'NotebookEdit', 'Write']);
+      assert.strictEqual(gateRoute.hooks.length, 1, 'the GateGuard entry runs no other hook');
+      assert.ok(gateRoute.hooks[0].command.includes('pre:edit-write:gateguard-fact-force'));
+      const others = hooks.hooks.PreToolUse.filter(entry => entry !== gateRoute && entry.matcher !== '.*');
+      for (const entry of others) {
+        assert.ok(!entry.matcher.split('|').includes('NotebookEdit'), `${entry.id} should not start matching NotebookEdit`);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('configured PowerShell routes enforce denial and emit redacted governance evidence', () => {
       const root = path.join(__dirname, '..', '..');
       const hooks = readHooksConfig(path.join(root, 'hooks', 'hooks.json'));
@@ -3394,8 +3611,9 @@ async function runTests() {
       // Strip comments to avoid matching "shell: true" in comment text
       const codeOnly = formatSource.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
       assert.ok(!/execFileSync\([^)]*shell\s*:/.test(codeOnly), 'post-edit-format.js should not pass shell option to execFileSync');
-      assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'Windows shell execution must stay gated to .cmd shims');
-      assert.ok(codeOnly.includes('UNSAFE_PATH_CHARS'), 'Must guard against shell metacharacters before using shell: true');
+      assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'cmd.exe execution must stay gated to Windows .cmd shims');
+      assert.ok(codeOnly.includes('getLinterInvocation('), '.cmd shims must run through the shared literal-argument runner');
+      assert.ok(!/shell\s*:\s*true/.test(codeOnly), 'post-edit-format.js must not hand arguments to a shell');
       // npx.cmd handling in shared resolve-formatter.js
       const resolverSource = fs.readFileSync(path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js'), 'utf8');
       assert.ok(resolverSource.includes('npx.cmd'), 'resolve-formatter.js should use npx.cmd for Windows cross-platform safety');
@@ -3406,7 +3624,7 @@ async function runTests() {
   else failed++;
 
   if (
-    await asyncTest('blocks Windows shell metacharacters before shell:true formatter execution', async () => {
+    await asyncTest('hands Windows .cmd formatter shims each path as a literal argument', async () => {
       const hookPath = path.join(scriptsDir, 'post-edit-format.js');
       const resolverPath = path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js');
       const childProcess = require('child_process');
@@ -3417,7 +3635,10 @@ async function runTests() {
       const resolvedHookPath = require.resolve(hookPath);
       const originalResolverCache = require.cache[resolvedResolverPath];
       const originalHookCache = require.cache[resolvedHookPath];
-      const blockedPaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js'];
+      const shellLikePaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js', 'two words & more.js'];
+      // The hook loads the shared cmd runner, which keeps its own spawnSync: load it
+      // before stubbing child_process so the stub cannot stay cached in it.
+      require(path.join(scriptsDir, 'pre-bash-commit-quality.js'));
 
       try {
         Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
@@ -3445,11 +3666,17 @@ async function runTests() {
 
         const { run } = require(hookPath);
 
-        for (const filePath of blockedPaths) {
+        for (const filePath of shellLikePaths) {
           spawnCalls = [];
           const stdinJson = JSON.stringify({ tool_input: { file_path: filePath } });
           assert.strictEqual(run(stdinJson), stdinJson, 'Should pass through original stdin JSON');
-          assert.strictEqual(spawnCalls.length, 0, `Should reject ${filePath} before spawnSync`);
+          assert.strictEqual(spawnCalls.length, 1, `Should format ${filePath}`);
+          const [command, args, options] = spawnCalls[0];
+          assert.strictEqual(options.shell, false, 'Must not add a second shell');
+          assert.strictEqual(options.windowsVerbatimArguments, true);
+          assert.ok([command, ...args].every(part => !part.includes(path.basename(filePath, '.js'))), `${filePath} must stay out of cmd.exe source`);
+          const tokens = Object.keys(options.env).filter(key => key.startsWith('ECC_LINTER_TOKEN_')).sort();
+          assert.deepStrictEqual(tokens.map(key => options.env[key]), ['formatter.cmd', '--write', path.resolve(filePath)]);
         }
       } finally {
         if (originalPlatform) {
@@ -3606,8 +3833,8 @@ async function runTests() {
       const shellCommand = [`source "${toBashPath(detectProjectPath)}" >/dev/null 2>&1`, 'printf "%s\\n" "${CLV2_PYTHON_CMD:-}"'].join('; ');
 
       const shell = process.platform === 'win32' ? 'bash' : 'bash';
-      const proc = spawn(shell, ['-lc', shellCommand], {
-        env: process.env,
+      const proc = spawn(shell, ['-c', shellCommand], {
+        env: { ...process.env, ...ISOLATED_HOME_ENV },
         stdio: ['ignore', 'pipe', 'pipe']
       });
 
@@ -3646,7 +3873,7 @@ async function runTests() {
 
         const shellCommand = [`cd "${toBashPath(repoDir)}"`, `source "${toBashPath(detectProjectPath)}" >/dev/null 2>&1`, 'printf "%s\\n" "$PROJECT_ID"', 'printf "%s\\n" "$PROJECT_DIR"'].join('; ');
 
-        const proc = spawn('bash', ['-lc', shellCommand], {
+        const proc = spawn('bash', ['-c', shellCommand], {
           env: {
             ...process.env,
             HOME: homeDir,
@@ -3850,13 +4077,17 @@ async function runTests() {
   // ─── Round 23: Bug fixes & high-priority gap coverage ───
 
   // Helper: create a patched evaluate-session.js wrapper that resolves
-  // require('../lib/utils') to the real utils.js and uses a custom config path
+  // require('../lib/...') to the real lib files and uses a custom config path
   const realUtilsPath = path.resolve(__dirname, '..', '..', 'scripts', 'lib', 'utils.js');
+  const realHookSessionPath = path.resolve(__dirname, '..', '..', 'scripts', 'lib', 'hook-session.js');
+  const realObserverSessionsPath = path.resolve(__dirname, '..', '..', 'scripts', 'lib', 'observer-sessions.js');
   function createEvalWrapper(testDir, configPath) {
     const wrapperScript = path.join(testDir, 'eval-wrapper.js');
     let src = fs.readFileSync(path.join(scriptsDir, 'evaluate-session.js'), 'utf8');
-    // Patch require to use absolute path (the temp dir doesn't have ../lib/utils)
+    // Patch requires to use absolute paths (the temp dir doesn't have ../lib/*)
     src = src.replace(/require\('\.\.\/lib\/utils'\)/, `require(${JSON.stringify(realUtilsPath)})`);
+    src = src.replace(/require\('\.\.\/lib\/hook-session'\)/, `require(${JSON.stringify(realHookSessionPath)})`);
+    src = src.replace(/require\('\.\.\/lib\/observer-sessions'\)/, `require(${JSON.stringify(realObserverSessionsPath)})`);
     // Patch config file path to point to our test config
     src = src.replace(/const configFile = path\.join\(scriptDir.*?config\.json'\);/, `const configFile = ${JSON.stringify(configPath)};`);
     fs.writeFileSync(wrapperScript, src);
