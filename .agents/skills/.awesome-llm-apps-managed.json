@@ -1,11 +1,5 @@
 {
-  "inconsistencies": [
-    {
-      "detail": "empty_or_missing",
-      "kind": "license_metadata",
-      "name": "first-reader"
-    }
-  ],
+  "inconsistencies": [],
   "managed_skills": [
     {
       "broad_filesystem_access": false,
@@ -15,6 +9,15 @@
       "name": "advisor-orchestrator-worker",
       "network_required": true,
       "upstream_path": "agent_skills/advisor-orchestrator-worker"
+    },
+    {
+      "broad_filesystem_access": false,
+      "credentials_required": false,
+      "execution_class": "REFERENCE_ONLY",
+      "explicit_user_request_required": true,
+      "name": "arabic-text-doctor",
+      "network_required": false,
+      "upstream_path": "agent_skills/arabic-text-doctor"
     },
     {
       "broad_filesystem_access": false,
@@ -44,6 +47,15 @@
       "upstream_path": "agent_skills/first-reader"
     },
     {
+      "broad_filesystem_access": false,
+      "credentials_required": false,
+      "execution_class": "REFERENCE_ONLY",
+      "explicit_user_request_required": true,
+      "name": "notary",
+      "network_required": false,
+      "upstream_path": "agent_skills/notary"
+    },
+    {
       "broad_filesystem_access": true,
       "credentials_required": false,
       "execution_class": "LOCAL_READ_ONLY",
@@ -65,6 +77,15 @@
       "broad_filesystem_access": false,
       "credentials_required": false,
       "execution_class": "REFERENCE_ONLY",
+      "explicit_user_request_required": true,
+      "name": "shift-brief",
+      "network_required": false,
+      "upstream_path": "agent_skills/shift-brief"
+    },
+    {
+      "broad_filesystem_access": false,
+      "credentials_required": false,
+      "execution_class": "REFERENCE_ONLY",
       "explicit_user_request_required": false,
       "name": "thinking-out-loud",
       "network_required": false,
@@ -72,5 +93,5 @@
     }
   ],
   "source": "Shubhamsaboo/awesome-llm-apps",
-  "upstream_commit": "4bf51ab704fb2c5b3803cd5191b30d7dcdb51dc2"
+  "upstream_commit": "b6d5306e903648c5154bf3b8b2ccf9ea871c4a64"
 }
