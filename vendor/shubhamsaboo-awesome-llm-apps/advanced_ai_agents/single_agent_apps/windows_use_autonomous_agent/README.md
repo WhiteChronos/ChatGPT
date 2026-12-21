@@ -2,7 +2,7 @@
 
   <h1>🪟 Windows Use Autonomous Agent</h1>
 
-  <a href="https://github.com/CursorTouch/windows-use/blob/main/LICENSE">
+  <a href="https://github.com/Jeomon/Windows-Use/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   </a>
   <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python">
@@ -48,13 +48,17 @@ pip install windows-use
 
 ```python
 # main.py
+import os
+
 from langchain_google_genai import ChatGoogleGenerativeAI
 from windows_use.agent import Agent
 from dotenv import load_dotenv
 
 load_dotenv()
 
-llm=ChatGoogleGenerativeAI(model='gemini-2.0-flash')
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-helium")
+
+llm=ChatGoogleGenerativeAI(model=GEMINI_MODEL)
 agent = Agent(llm=llm,use_vision=True)
 query=input("Enter your query: ")
 agent_result=agent.invoke(query=query)
