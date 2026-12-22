@@ -9,11 +9,15 @@ Usage:
 
 from __future__ import annotations
 
+from address_parser import parse_address as _parse_address
+
 import csv
 import io
 import json
+import math
 import re
 from datetime import datetime
+from fractions import Fraction
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -143,42 +147,6 @@ def _build_system_prompt() -> str:
 
 
 # ── Helper: parse address components ──────────────────────────────────────────
-
-_DIRECTION_RE = re.compile(r"^(N|S|E|W|NE|NW|SE|SW)\.?$", re.I)
-_SUFFIX_MAP = {
-    "STREET": "ST", "AVENUE": "AVE", "ROAD": "RD", "DRIVE": "DR",
-    "BOULEVARD": "BLVD", "PLACE": "PL", "COURT": "CT", "LANE": "LN",
-    "WAY": "WAY", "CIRCLE": "CIR", "TRAIL": "TRL", "PARKWAY": "PKWY",
-}
-
-
-def _parse_address(address: str) -> dict[str, str]:
-    """Extract house number, direction, street name, and suffix from address."""
-    clean = address.split(",")[0].strip().upper()
-    tokens = clean.split()
-    if not tokens:
-        return {}
-    result: dict[str, str] = {}
-    idx = 0
-    if tokens[idx].isdigit() or re.match(r"^\d+\w*$", tokens[idx]):
-        result["house"] = tokens[idx]
-        idx += 1
-    if idx < len(tokens) and _DIRECTION_RE.match(tokens[idx]):
-        result["direction"] = tokens[idx].upper()
-        idx += 1
-    street_tokens = []
-    while idx < len(tokens):
-        t = tokens[idx]
-        normalized = _SUFFIX_MAP.get(t, None)
-        if normalized:
-            result["suffix"] = normalized
-            idx += 1
-            break
-        street_tokens.append(t)
-        idx += 1
-    result["street"] = " ".join(street_tokens)
-    return result
-
 
 # ── Tool: search_childcare_providers ──────────────────────────────────────────
 
@@ -417,18 +385,27 @@ def calculate_max_capacity(building_sqft: float, state: str = "IL", usable_ratio
     Args:
         building_sqft: Total building square footage
         state: State abbreviation (IL or MN)
-        usable_ratio: Estimated ratio of usable childcare space to total sqft (default 0.65)
+        usable_ratio: Estimated fraction of usable space, between 0 and 1 (default 0.65)
     """
     state_key = state.upper()
     reg = _CAPACITY_REGS.get(state_key)
     if not reg:
         return json.dumps({"status": "error", "error": f"State {state} not supported. Use IL or MN."})
-    if not building_sqft or building_sqft <= 0:
-        return json.dumps({"status": "error", "error": "building_sqft must be greater than 0"})
+    try:
+        building_sqft = float(building_sqft)
+        usable_ratio = float(usable_ratio)
+    except (TypeError, ValueError, OverflowError):
+        return json.dumps({"status": "error", "error": "building_sqft and usable_ratio must be numbers"})
+    if not math.isfinite(building_sqft) or building_sqft <= 0:
+        return json.dumps({"status": "error", "error": "building_sqft must be finite and greater than 0"})
+    if not math.isfinite(usable_ratio) or not 0 <= usable_ratio <= 1:
+        return json.dumps({"status": "error", "error": "usable_ratio must be a finite fraction between 0 and 1"})
 
     sqft_per_child = reg["sqft_per_child"]
     usable_sqft = float(building_sqft) * float(usable_ratio)
-    max_legal = int(usable_sqft // sqft_per_child)
+    # Floor the decimal inputs exactly: 350 * 0.7 must not become 6 places
+    # because the intermediate binary float is 244.99999999999997.
+    max_legal = (Fraction(str(building_sqft)) * Fraction(str(usable_ratio))) // sqft_per_child
 
     return json.dumps({
         "status": "ok",
