@@ -1,10 +1,10 @@
 {
-  "excluded_bytes": 50649024,
-  "excluded_files": 19,
-  "included_bytes": 39430805,
-  "included_files": 1957,
+  "excluded_bytes": 20010694,
+  "excluded_files": 1,
+  "included_bytes": 31752731,
+  "included_files": 1758,
   "ref": "main",
-  "upstream_commit": "4bf51ab704fb2c5b3803cd5191b30d7dcdb51dc2",
+  "upstream_commit": "87f68bd6e437456f31c9b5df50ff5f87d8574f24",
   "upstream_repository": "Shubhamsaboo/awesome-llm-apps",
   "upstream_url": "https://github.com/Shubhamsaboo/awesome-llm-apps.git"
 }

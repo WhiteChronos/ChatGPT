@@ -17,7 +17,7 @@ This AI-powered investment agent is built with Agno's AgentOS framework that ana
 
 ```bash
 git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-cd advanced_ai_agents/single_agent_apps/ai_investment_agent
+cd awesome-llm-apps/advanced_ai_agents/single_agent_apps/ai_investment_agent
 ```
 2. Install the required dependencies:
 
@@ -45,5 +45,5 @@ To manage, monitor, and interact with your financial agent through the AgentOS C
 
 **Step-by-step guide:**
 
-- Visit the official documentation: [Connecting Your OS](https://docs.agno.com/agent-os/connecting-your-os)
+- Visit the official documentation: [Connecting Your OS](https://docs.agno.com/agent-os/connect-your-os)
 - Follow the steps in the guide to register your local AgentOS and establish the connection.
