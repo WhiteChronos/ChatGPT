@@ -1,6 +1,11 @@
 ---
 name: first-reader
 description: Beta readers for any draft, run by simulating how a real reader experiences it, moment by moment. A skim gate, a no-lookahead timed read producing an attention transcript with quit points, a recall test of what a reader remembers the next day, and a trust ledger of the implied author. Use when the user asks for a beta read, beta readers, test readers, human review, reader review, to read something like a human, to be a first reader, whether a piece holds attention or will actually get read, for a quick read of whether a busy skimmer would even open a post, what readers will remember or take away tomorrow, where readers stop reading or bounce, or why a draft still feels off or hollow after anti-slop or humanizer edits. Final gate before publishing; reports where the reading broke; never rewrites.
+license: Apache-2.0
+metadata:
+  author: "Shubham Saboo"
+  version: "1.0.0"
+  source: "https://github.com/Shubhamsaboo/awesome-llm-apps"
 compatibility: Python 3 stdlib only, offline, no dependencies. feed.py runs a loopback http server on 127.0.0.1 during a read so reader subagents receive the draft one passage at a time; nothing leaves the machine and there is no external network access.
 ---
 
@@ -146,7 +151,8 @@ Have a fresh subagent playing the skeptical persona run
 `scripts/skim.py <draft>` itself and answer from that view alone; if you
 must run the script, redirect its output straight to a file you never
 open, because the scanner view quotes fragments of the draft and reading
-it contaminates you before the timed reads. It answers: what is this
+it contaminates you before the timed reads. Pass `--lang ja` or `--lang zh`
+for Japanese or Chinese drafts. It answers: what is this
 piece, do you commit to a full read, and what single element decided it.
 
 A scanner who cannot say what the piece is, or declines to commit, is the
@@ -209,7 +215,8 @@ finding about the piece, not about the reader.
 
 Run `scripts/signals.py <draft> --json`, but only after the timed reads
 are complete: its output quotes draft sentences, so reading it earlier
-contaminates you. Read the numbers through the genre: costly signals (checkable numbers, named entities, quotes,
+contaminates you. Pass `--lang ja` or `--lang zh` for Japanese or Chinese
+drafts. Read the numbers through the genre: costly signals (checkable numbers, named entities, quotes,
 admissions against interest, first-person experience) buy trust; free
 signals (hedges everywhere, certainty everywhere, portable sentences that
 fit any document) buy nothing. Near-zero variance in epistemic commitment
