@@ -80,8 +80,8 @@ ThinkPath AI revolutionizes how you interact with language models by introducing
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/Ahmed-G-ElTaher/ThinkPath-Chatbot.git
-   cd thinkpath-ai
+   git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
+   cd awesome-llm-apps/advanced_llm_apps/thinkpath_chatbot_app
    ```
 
 2. **Install dependencies**
@@ -111,6 +111,13 @@ ThinkPath AI revolutionizes how you interact with language models by introducing
    ```bash
    npm start
    ```
+
+### Offline regression tests
+
+From this directory, run `npm test` with Node.js 18 or newer. The tests execute
+both path-generation IPC handlers and the path renderer with Electron and Ollama
+boundaries replaced, so they do not need an Electron install or a running model.
+Malformed model output falls back to the existing usable three-step approaches.
 
 ## 💡 **How It Works**
 
@@ -238,6 +245,13 @@ We welcome contributions! Here's how you can help:
 - **Performance**: Optimization for faster response times
 - **Features**: New thinking methodologies and tools
 - **Documentation**: Tutorials, guides, and examples
+
+### Renderer security
+Model output is untrusted. The window runs with `contextIsolation`, `sandbox` and no
+`nodeIntegration`, and `index.html` has no Node access. It reaches the main process
+only through `window.thinkpathApi.invoke`, which `preload.js` limits to a fixed list
+of IPC channels: add a new channel there when the page needs one. Any model text
+placed in an HTML string must go through `escapeHtml()`. `npm test` checks both.
 
 ## 🙏 **Acknowledgments**
 

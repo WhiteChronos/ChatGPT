@@ -5,7 +5,7 @@ The AI Meme Generator Agent is a powerful browser automation tool that creates m
 ## Features
 
 - **Multi-LLM Support**
-  - Claude 3.5 Sonnet (Anthropic)
+  - Claude Sonnet 5.5 (Anthropic)
   - GPT-4o (OpenAI)
   - Deepseek v3 (Deepseek)
   - Automatic model switching with API key validation
@@ -39,7 +39,7 @@ API keys required:
 1. **Clone the Repository**:
    ```bash
    git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-   cd starter_ai_agents/ai_meme_generator_agent_browseruse
+   cd awesome-llm-apps/starter_ai_agents/ai_meme_generator_agent_browseruse
    ```
 2. **Install the dependencies**:
     ```bash
@@ -62,7 +62,7 @@ You can also run this project using [uv](https://docs.astral.sh/uv/), a fast Pyt
 1. **Clone the Repository**:
    ```bash
    git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-   cd starter_ai_agents/ai_meme_generator_agent_browseruse
+   cd awesome-llm-apps/starter_ai_agents/ai_meme_generator_agent_browseruse
    ```
 2. **Install the dependencies** (this creates a `.venv` and installs everything from `pyproject.toml`/`uv.lock`):
     ```bash
