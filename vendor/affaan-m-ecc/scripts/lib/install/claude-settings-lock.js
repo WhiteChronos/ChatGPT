@@ -41,11 +41,13 @@ function createSettingsLock(lockPath, label = 'Claude settings') {
     fs.rmSync(tempPath, { force: true });
     throw error;
   }
-  fs.rmSync(tempPath, { force: true });
-
   let released = false;
   const release = () => {
     if (released) return;
+    const currentStats = fs.lstatSync(lockPath, { bigint: true });
+    if (!sameFileIdentity(currentStats, ownedStats)) {
+      throw new Error(`Refusing to release a changed ${label} lock: ${lockPath}`);
+    }
     const quarantinePath = `${lockPath}.release-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
     fs.renameSync(lockPath, quarantinePath);
     const quarantinedStats = fs.lstatSync(quarantinePath, { bigint: true });
@@ -59,6 +61,16 @@ function createSettingsLock(lockPath, label = 'Claude settings') {
   // Retain the identity observed through the creation descriptor. A pathname
   // sampled after publication may already refer to a replacement lock.
   acquiredLockIdentities.set(release, Object.freeze({ dev: ownedStats.dev, ino: ownedStats.ino }));
+  try {
+    fs.rmSync(tempPath, { force: true });
+  } catch (error) {
+    try {
+      release();
+    } catch (releaseError) {
+      error.releaseError = releaseError;
+    }
+    throw error;
+  }
   return release;
 }
 
@@ -82,8 +94,9 @@ function inspectSettingsLock(lockPath) {
       return { metadata: null, stats };
     }
     let metadata = null;
+    const content = fs.readFileSync(descriptor, 'utf8');
     try {
-      metadata = JSON.parse(fs.readFileSync(descriptor, 'utf8'));
+      metadata = JSON.parse(content);
     } catch (_error) {
       // Invalid locks may be recovered only after the bounded lease below.
     }
@@ -141,26 +154,49 @@ function recoverSettingsLock(lockPath, label = 'Claude settings') {
   }
 }
 
-function acquireSettingsLock(settingsPath, { label = 'Claude settings' } = {}) {
-  const lockPath = `${settingsPath}.ecc.lock`;
-  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-  try {
-    return createSettingsLock(lockPath, label);
-  } catch (error) {
-    if (!error || error.code !== 'EEXIST') {
-      throw error;
-    }
+/**
+ * Acquire exclusive settings access, optionally waiting for another writer.
+ * A recovery guard (`.ecc.lock.recover`) is never removed by a contender: if its
+ * owner crashes during recovery, inspect and remove the orphaned guard manually
+ * only after confirming no ECC process is active.
+ * @param {string} settingsPath - Settings file protected by the lock
+ * @param {object} options - Diagnostic label and bounded wait duration
+ * @returns {Function} Release callback for the acquired lock
+ */
+function acquireSettingsLock(settingsPath, { label = 'Claude settings', timeoutMs = 0 } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new TypeError('Lock timeoutMs must be a finite non-negative number.');
   }
-  const recovered = recoverSettingsLock(lockPath, label);
-  if (recovered) return recovered;
-  throw new Error(
-    `Another ECC process is updating ${label}: ${settingsPath}. `
-    + `If no ECC process is active, inspect and remove ${lockPath}.`
-  );
+  const lockPath = `${settingsPath}.ecc.lock`;
+  const deadline = performance.now() + timeoutMs;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  while (true) {
+    try {
+      return createSettingsLock(lockPath, label);
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+    }
+    try {
+      const recovered = recoverSettingsLock(lockPath, label);
+      if (recovered) return recovered;
+    } catch (error) {
+      // A different writer can acquire or release between inspection and recovery.
+      if (!error || (error.code !== 'EEXIST' && !(timeoutMs > 0 && error.code === 'ENOENT'))) throw error;
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw new Error(
+        `Another ECC process is updating ${label}: ${settingsPath}. `
+        + `If no ECC process is active, inspect and remove ${lockPath}.`
+      );
+    }
+    Atomics.wait(sleeper, 0, 0, Math.min(10, remaining));
+  }
 }
 
-function runWithSettingsLock(settingsPath, callback) {
-  const releaseLock = acquireSettingsLock(settingsPath);
+function runWithSettingsLock(settingsPath, callback, options = {}) {
+  const releaseLock = acquireSettingsLock(settingsPath, options);
   let primaryError = null;
   let result;
   try {

@@ -219,6 +219,54 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects frameworks supplied by peers or optional dependencies', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        peerDependencies: { react: '^18 || ^19' },
+        peerDependenciesMeta: { vue: { optional: true } },
+        optionalDependencies: { express: '^5' },
+        dependencies: { tslib: '^2' },
+        devDependencies: { tslib: '^2' }
+      }));
+      assert.deepStrictEqual(getPackageJsonDeps(dir).sort(), ['express', 'react', 'tslib']);
+      const result = detectProjectType(dir);
+      assert.deepStrictEqual(result.frameworks, ['react', 'express']);
+      assert.strictEqual(result.primary, 'fullstack');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('uses npm alias targets instead of local names for framework detection', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { react: 'npm:preact@10', ui: 'npm:@angular/core@^17', vue: '^3' },
+        optionalDependencies: { vue: 'npm:preact@10' },
+        devDependencies: { server: 'npm:express', mock: 'file:../npm:vue' }
+      }));
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['angular', 'express']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('accepts empty npm alias ranges and rejects malformed dependency maps', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { local: 'npm:react@', ui: 'npm:@angular/core@', malformed: ['npm:express'] },
+        devDependencies: ['npm:vue'],
+        peerDependencies: { broken: ['npm:express'] }
+      }));
+      assert.deepStrictEqual(getPackageJsonDeps(dir).sort(), ['@angular/core', 'broken', 'malformed', 'react']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['react', 'angular']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects react from package.json', () => {
     const dir = createTempDir();
     try {
@@ -335,6 +383,18 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects Axum from a Cargo dependency subtable', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', '[package]\nname = "test"\n\n[dependencies.axum]\nversion = "0.8"');
+      const result = detectProjectType(dir);
+      assert.ok(result.languages.includes('rust'));
+      assert.ok(result.frameworks.includes('axum'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Ruby detection
   console.log('\nRuby Detection:');
 
@@ -377,6 +437,22 @@ function runTests() {
       const result = detectProjectType(dir);
       assert.ok(result.frameworks.includes('react'));
       assert.ok(result.frameworks.includes('express'));
+      assert.strictEqual(result.primary, 'fullstack');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detects Symfony as fullstack when paired with React', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'composer.json', '{"require":{"symfony/framework-bundle":"^7.0"}}');
+      assert.strictEqual(detectProjectType(dir).primary, 'symfony');
+
+      writeTestFile(dir, 'package.json', '{"dependencies":{"react":"18.0.0"}}');
+      const result = detectProjectType(dir);
+      assert.ok(result.frameworks.includes('react'));
+      assert.ok(result.frameworks.includes('symfony'));
       assert.strictEqual(result.primary, 'fullstack');
     } finally {
       cleanupDir(dir);
@@ -464,6 +540,31 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('getRustDeps reads dev dependency subtables and ignores unrelated tables', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[package]',
+        'description = """Example manifest:',
+        '[dependencies.rocket]',
+        'version = "0.5"',
+        '"""',
+        '',
+        '[dependencies]',
+        'serde = "1.0"',
+        '',
+        `['dev-dependencies' . "tower-http"] # integration tests`,
+        'version = "0.6"',
+        '',
+        '[package.metadata.dependencies.actix-web]',
+        'version = "4"',
+      ].join('\r\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['serde', 'tower-http']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('returns empty arrays for missing files', () => {
     const dir = createTempDir();
     try {
@@ -488,6 +589,87 @@ function runTests() {
       const result = detectProjectType(dir);
       assert.ok(result.languages.includes('elixir'));
       assert.ok(result.frameworks.includes('phoenix'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  // Dart/Flutter detection
+  console.log('\nDart/Flutter Detection:');
+
+  if (test('detects dart from pubspec.yaml and .dart files', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'pubspec.yaml', 'name: test_pkg\nversion: 1.0.0\n');
+      writeTestFile(dir, 'main.dart', 'void main() {}\n');
+      const result = detectProjectType(dir);
+      assert.ok(result.languages.includes('dart'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detects flutter framework when pubspec.yaml depends on the Flutter SDK', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'pubspec.yaml', [
+        'name: halal_cosmetics_app',
+        'dependencies:',
+        '  flutter:',
+        '    sdk: flutter',
+        '  cupertino_icons: ^1.0.2'
+      ].join('\n'));
+      const result = detectProjectType(dir);
+      assert.ok(result.languages.includes('dart'));
+      assert.ok(result.frameworks.includes('flutter'), `flutter not detected: ${JSON.stringify(result.frameworks)}`);
+      assert.strictEqual(result.primary, 'flutter');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('does not misclassify a plain Dart package as flutter', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'pubspec.yaml', [
+        'name: plain_dart_pkg',
+        'dependencies:',
+        '  http: ^1.0.0'
+      ].join('\n'));
+      const result = detectProjectType(dir);
+      assert.ok(result.languages.includes('dart'));
+      assert.ok(!result.frameworks.includes('flutter'), `plain Dart package wrongly detected as flutter: ${JSON.stringify(result.frameworks)}`);
+      assert.strictEqual(result.primary, 'dart');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('does not combine unrelated Flutter and SDK configuration', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'pubspec.yaml', 'name: plain_dart\nflutter:\n  assets: []\ndependencies:\n  other:\n    sdk: flutter\n');
+      assert.ok(!detectProjectType(dir).frameworks.includes('flutter'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detects inline Flutter SDK dependencies', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'pubspec.yaml', 'name: flutter_pkg\ndependencies: {flutter: {sdk: flutter}}\n');
+      assert.ok(detectProjectType(dir).frameworks.includes('flutter'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('malformed pubspec does not claim Flutter detection', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'pubspec.yaml', 'dependencies: [\nflutter:\n  sdk: flutter\n');
+      assert.ok(!detectProjectType(dir).frameworks.includes('flutter'));
     } finally {
       cleanupDir(dir);
     }

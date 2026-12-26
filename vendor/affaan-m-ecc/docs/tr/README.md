@@ -23,7 +23,7 @@
 
 **Dil / Language / 语言 / 語言 / Язык / Ngôn ngữ**
 
-[**English**](../../README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [**Türkçe**](README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Deutsch](../de-DE/README.md) | [Українська](../uk-UA/README.md) | [Polski](../pl/README.md)
+[**English**](../../README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [**Türkçe**](README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Deutsch](../de-DE/README.md) | [Українська](../uk-UA/README.md) | [Polski](../pl/README.md) | [বাংলা](../bn/README.md) | [العربية](../ar/README.md)
 
 </div>
 
@@ -185,7 +185,7 @@ Manuel kurulum talimatları için `rules/` klasöründeki README'ye bakın.
 /plugin list ecc@ecc
 ```
 
-**Bu kadar!** Artık 28 agent, 116 skill ve 59 command'a erişiminiz var.
+**Bu kadar!** Artık 72 agent, 329 skill ve 99 command'a erişiminiz var.
 
 ---
 
@@ -246,7 +246,7 @@ ECC/
 |   |-- plugin.json         # Plugin metadata ve component path'leri
 |   |-- marketplace.json    # /plugin marketplace add için marketplace kataloğu
 |
-|-- agents/           # Delegation için 28 özel subagent
+|-- agents/           # Delegation için 72 özel subagent
 |   |-- planner.md           # Feature implementasyon planlama
 |   |-- architect.md         # Sistem tasarım kararları
 |   |-- tdd-guide.md         # Test-driven development
