@@ -7,8 +7,20 @@ import streamlit as st
 from agno.agent import Agent
 from agno.run.agent import RunOutput
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.tools.exa import ExaTools
+
+
+# gpt-5 shuts down on Dec 11, 2026. OpenAI's replacement, gpt-6.2-sol, only calls
+# tools through the Responses API. Every agent here calls tools: the Exa search
+# tools, and the memory manager that update_memory_on_run starts with the agent's
+# own model. So the gpt-6.2-sol agents use OpenAIResponses.
+DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
+
+
+def get_openai_model_id() -> str:
+    """Model id from OPENAI_MODEL, falling back to the default when unset or blank."""
+    return os.getenv("OPENAI_MODEL", "").strip() or DEFAULT_OPENAI_MODEL
 
 
 def require_env(var_name: str) -> None:
@@ -21,10 +33,10 @@ def create_company_finder_agent() -> Agent:
     exa_tools = ExaTools(category="company")
     db = SqliteDb(db_file="tmp/gtm_outreach.db")
     return Agent(
-        model=OpenAIChat(id="gpt-5"),
+        model=OpenAIResponses(id=get_openai_model_id()),
         tools=[exa_tools],
         db=db,
-        enable_user_memories=True,
+        update_memory_on_run=True,
         add_history_to_context=True,
         num_history_runs=6,
         session_id="gtm_outreach_company_finder",
@@ -41,10 +53,10 @@ def create_contact_finder_agent() -> Agent:
     exa_tools = ExaTools()
     db = SqliteDb(db_file="tmp/gtm_outreach.db")
     return Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model=OpenAIResponses(id=get_openai_model_id()),
         tools=[exa_tools],
         db=db,
-        enable_user_memories=True,
+        update_memory_on_run=True,
         add_history_to_context=True,
         num_history_runs=6,
         session_id="gtm_outreach_contact_finder",
@@ -73,10 +85,10 @@ def create_email_writer_agent(style_key: str = "Professional") -> Agent:
     db = SqliteDb(db_file="tmp/gtm_outreach.db")
     style_instruction = get_email_style_instruction(style_key)
     return Agent(
-        model=OpenAIChat(id="gpt-5"),
+        model=OpenAIResponses(id=get_openai_model_id()),
         tools=[],
         db=db,
-        enable_user_memories=True,
+        update_memory_on_run=True,
         add_history_to_context=True,
         num_history_runs=6,
         session_id="gtm_outreach_email_writer",
@@ -96,10 +108,10 @@ def create_research_agent() -> Agent:
     exa_tools = ExaTools()
     db = SqliteDb(db_file="tmp/gtm_outreach.db")
     return Agent(
-        model=OpenAIChat(id="gpt-5"),
+        model=OpenAIResponses(id=get_openai_model_id()),
         tools=[exa_tools],
         db=db,
-        enable_user_memories=True,
+        update_memory_on_run=True,
         add_history_to_context=True,
         num_history_runs=6,
         session_id="gtm_outreach_researcher",
@@ -180,20 +192,24 @@ def run_email_writer(agent: Agent, contacts_data: List[Dict[str, Any]], research
     return data.get("emails", [])
 
 
-def run_pipeline(target_desc: str, offering_desc: str, sender_name: str, sender_company: str, calendar_link: Optional[str], num_companies: int):
-    company_agent = create_company_finder_agent()
-    contact_agent = create_contact_finder_agent()
-    research_agent = create_research_agent()
+def research_targets(target, offering, count, cache, progress, reuse=False):
+    """Reuse only a complete research pass for identical inputs in this session."""
+    key = (target, offering, count, get_openai_model_id())
+    if reuse and cache.get("key") == key:
+        progress(75, "Using research from this session")
+        return cache["results"]
 
-    companies = run_company_finder(company_agent, target_desc, offering_desc, max_companies=num_companies)
-    contacts_data = run_contact_finder(contact_agent, companies, target_desc, offering_desc) if companies else []
-    research_data = run_research(research_agent, companies) if companies else []
-    return {
-        "companies": companies,
-        "contacts": contacts_data,
-        "research": research_data,
-        "emails": [],
-    }
+    cache.clear()
+    progress(0, "Finding companies...")
+    companies = run_company_finder(create_company_finder_agent(), target, offering, max_companies=count)
+    progress(25, "Finding contacts...")
+    contacts = run_contact_finder(create_contact_finder_agent(), companies, target, offering) if companies else []
+    progress(50, "Researching companies...")
+    research = run_research(create_research_agent(), companies) if companies else []
+    results = (companies, contacts, research)
+    if companies and contacts and research:
+        cache.update(key=key, results=results)
+    return results
 
 
 def main() -> None:
@@ -215,7 +231,7 @@ def main() -> None:
     st.title("GTM B2B Outreach Multi Agent Team")
     st.info(
         "GTM teams often need to reach out for demos and discovery calls, but manual research and personalization is slow. "
-        "This app uses GPT-5 with a multi-agent workflow to find target companies, identify contacts, research genuine insights (website + Reddit), "
+        "This app uses OpenAI GPT-6.2 Sol with a multi-agent workflow to find target companies, identify contacts, research genuine insights (website + Reddit), "
         "and generate tailored outreach emails in your chosen style."
     )
     col1, col2 = st.columns(2)
@@ -234,6 +250,7 @@ def main() -> None:
             help="Choose the tone/format for the generated emails",
         )
 
+    reuse = st.checkbox("Reuse the last search for this audience, offer and company count")
     if st.button("Start Outreach", type="primary"):
         # Validate
         if not openai_key or not exa_key:
@@ -246,42 +263,16 @@ def main() -> None:
             stage_msg = st.empty()
             details = st.empty()
             try:
-                # Prepare agents
-                company_agent = create_company_finder_agent()
-                contact_agent = create_contact_finder_agent()
-                research_agent = create_research_agent()
-                email_agent = create_email_writer_agent(email_style)
+                def report(percent, message):
+                    progress.progress(percent)
+                    stage_msg.info(message)
 
-                # 1. Companies
-                stage_msg.info("1/4 Finding companies...")
-                companies = run_company_finder(
-                    company_agent,
-                    target_desc.strip(),
-                    offering_desc.strip(),
-                    max_companies=int(num_companies),
+                companies, contacts_data, research_data = research_targets(
+                    target_desc.strip(), offering_desc.strip(), int(num_companies),
+                    st.session_state.setdefault("last_search", {}), report, reuse,
                 )
-                progress.progress(25)
-                details.write(f"Found {len(companies)} companies")
-
-                # 2. Contacts
-                stage_msg.info("2/4 Finding contacts (2–3 per company)...")
-                contacts_data = run_contact_finder(
-                    contact_agent,
-                    companies,
-                    target_desc.strip(),
-                    offering_desc.strip(),
-                ) if companies else []
-                progress.progress(50)
-                details.write(f"Collected contacts for {len(contacts_data)} companies")
-
-                # 3. Research
-                stage_msg.info("3/4 Researching insights (website + Reddit)...")
-                research_data = run_research(research_agent, companies) if companies else []
-                progress.progress(75)
-                details.write(f"Compiled research for {len(research_data)} companies")
-
-                # 4. Emails
-                stage_msg.info("4/4 Writing personalized emails...")
+                report(75, "Writing personalized emails...")
+                email_agent = create_email_writer_agent(email_style)
                 emails = run_email_writer(
                     email_agent,
                     contacts_data,
@@ -356,5 +347,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
-

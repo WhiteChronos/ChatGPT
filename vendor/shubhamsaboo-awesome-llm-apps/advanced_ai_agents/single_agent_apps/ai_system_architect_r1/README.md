@@ -6,7 +6,7 @@ An Agno agentic system that provides expert software architecture analysis and r
 
 - **Dual AI Model Architecture**
   - **DeepSeek Reasoner**: Provides initial technical analysis and structured reasoning about architecture patterns, tools, and implementation strategies
-  - **Claude-3.5**: Generates detailed explanations, implementation roadmaps, and technical specifications based on DeepSeek's analysis
+  - **Claude Sonnet 5.5**: Generates detailed explanations, implementation roadmaps, and technical specifications based on DeepSeek's analysis
 
 - **Comprehensive Analysis Components**
   - Architecture Pattern Selection
@@ -31,7 +31,7 @@ An Agno agentic system that provides expert software architecture analysis and r
    ```bash
    # Clone the repository
    git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-   cd advanced_ai_agents/single_agent_apps/ai_system_architect_r1
+   cd awesome-llm-apps/advanced_ai_agents/single_agent_apps/ai_system_architect_r1
    
    # Install dependencies
    pip install -r requirements.txt

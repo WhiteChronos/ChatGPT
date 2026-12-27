@@ -27,7 +27,19 @@ KNOWN_GITHUB_REPOS = {
     "zod": "colinhacks/zod",
 }
 
+KNOWN_NPM_GITHUB_REPOS = {
+    "@anthropic-ai/sdk": "anthropics/anthropic-sdk-typescript",
+    "langchain": "langchain-ai/langchainjs",
+    "openai": "openai/openai-node",
+    "react": "facebook/react",
+    "vite": "vitejs/vite",
+    "zod": "colinhacks/zod",
+}
+
 VERSION_PATTERN = re.compile(r"(?<!\d)(\d+(?:\.\d+){1,3})(?:[-+][0-9A-Za-z.-]+)?")
+# Monorepos tag each package's release with its name, e.g. "langchain-core==1.8.5"
+# in langchain-ai/langchain or "create-vite@9.4.0" in vitejs/vite.
+PACKAGE_TAG_PATTERN = re.compile(r"^(@?[A-Za-z0-9_./-]+?)(?:==|@)v?\d")
 GITHUB_PATTERN = re.compile(
     r"(?:github\.com/|github:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", re.IGNORECASE
 )
@@ -64,9 +76,23 @@ def _normalize_name(name: str) -> str:
 
 def _extract_version(specifier: str) -> str | None:
     matches = VERSION_PATTERN.findall(specifier)
-    # Specifiers put the pinned/lower bound first ("==1.2.3", ">=1.2.3,<2.0.0"),
-    # so the last match is the exclusive upper bound, not the installed version.
     return matches[0] if matches else None
+
+
+def _requirement_version(specifier: str) -> str | None:
+    """Use a pin or the strongest lower bound as a comparison baseline."""
+    lower_bounds = []
+    for clause in specifier.strip(" ()").split(","):
+        clause = clause.strip()
+        if not clause.startswith(("==", ">", "~=")):
+            continue
+        version = _extract_version(clause)
+        if not version:
+            continue
+        if clause.startswith("==") and not clause.endswith(".*"):
+            return version
+        lower_bounds.append(version)
+    return max(lower_bounds, key=lambda v: tuple(map(int, v.split("."))), default=None)
 
 
 def _github_repo_from_spec(specifier: str) -> str | None:
@@ -77,15 +103,25 @@ def _github_repo_from_spec(specifier: str) -> str | None:
     return f"{owner}/{repo.removesuffix('.git')}"
 
 
+def _tag_package(tag_name: str) -> str | None:
+    match = PACKAGE_TAG_PATTERN.match(tag_name.strip())
+    return _normalize_name(match.group(1)) if match else None
+
+
 def _dependency(name: str, specifier: str, manifest: str) -> Dependency:
+    is_npm = Path(manifest).name == "package.json"
     normalized_name = _normalize_name(name)
-    github_repo = _github_repo_from_spec(specifier) or KNOWN_GITHUB_REPOS.get(
-        normalized_name
-    )
+    lookup_name = name.strip().lower() if is_npm else normalized_name
+    known_repos = KNOWN_NPM_GITHUB_REPOS if is_npm else KNOWN_GITHUB_REPOS
+    github_repo = _github_repo_from_spec(specifier) or known_repos.get(lookup_name)
     version_specifier = specifier.split(";", 1)[0]
+    if is_npm or version_specifier.startswith("@") or "://" in version_specifier:
+        current_version = _extract_version(version_specifier)
+    else:
+        current_version = _requirement_version(version_specifier)
     return Dependency(
         name=normalized_name,
-        current_version=_extract_version(version_specifier),
+        current_version=current_version,
         github_repo=github_repo,
         manifest=manifest,
     )
@@ -97,7 +133,7 @@ def _parse_requirements(path: Path) -> list[Dependency]:
         line = raw_line.split(" #", 1)[0].strip()
         if not line or line.startswith(("#", "-")):
             continue
-        match = re.match(r"^([A-Za-z0-9_.-]+)(?:\[[^]]+\])?\s*(.*)$", line)
+        match = re.match(r"^([A-Za-z0-9_.-]+)(?:\s*\[[^]]+\])?\s*(.*)$", line)
         if not match:
             continue
         name, specifier = match.groups()
@@ -294,11 +330,14 @@ def build_release_candidates(
             if release.get("draft") or release.get("prerelease"):
                 continue
             tag_name = str(release.get("tag_name") or release.get("name") or "")
+            tag_package = _tag_package(tag_name)
+            if tag_package and tag_package != dependency.name:
+                continue
             release_version = _extract_version(tag_name)
             if not release_version:
                 continue
             delta = version_delta(dependency.current_version, release_version)
-            if delta in {"same", "older"}:
+            if delta == "older":
                 continue
             candidates.append(
                 ReleaseCandidate(
