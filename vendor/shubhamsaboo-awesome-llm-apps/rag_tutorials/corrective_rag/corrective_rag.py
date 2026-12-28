@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 import streamlit as st
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader, TextLoader, WebBaseLoader
-from langchain_community.tools import TavilySearchResults
+from tavily import TavilyClient
 from langchain_community.vectorstores import Qdrant
 from langchain_openai import OpenAIEmbeddings, ChatOpenAI
 from langchain_core.messages import HumanMessage        
@@ -23,6 +23,8 @@ import os
 from urllib.parse import urlparse
 from langchain_anthropic import ChatAnthropic
 from tenacity import retry, stop_after_attempt, wait_exponential
+import json
+
 
 
 nest_asyncio.apply()
@@ -79,21 +81,26 @@ client = QdrantClient(
 )
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10))
-def execute_tavily_search(tool, query):
-    return tool.invoke({"query": query})
+def execute_tavily_search(client, query):
+    response = client.search(query=query, max_results=3, search_depth="advanced")
+    return response.get("results", [])
 
 def web_search(state):
     """Web search based on the re-phrased question using Tavily API."""
     print("~-web search-~")
     state_dict = state["keys"]
     question = state_dict["question"]
-    documents = state_dict["documents"]
+    documents = list(state_dict["documents"])
+    query = state_dict.get("search_query")
     
     # Create progress placeholder
     progress_placeholder = st.empty()
     progress_placeholder.info("Initiating web search...")
     
     try:
+        if not query:
+            return {"keys": {"documents": documents, "question": question}}
+
         # Validate Tavily API key
         if not st.session_state.tavily_api_key:
             progress_placeholder.warning("Tavily API key not provided - skipping web search")
@@ -102,41 +109,35 @@ def web_search(state):
         progress_placeholder.info("Configuring search tool...")
         
         # Initialize Tavily search tool
-        tool = TavilySearchResults(
-            api_key=st.session_state.tavily_api_key,
-            max_results=3,
-            search_depth="advanced"
-        )
-        
+        search_client = TavilyClient(api_key=st.session_state.tavily_api_key)
+
         # Execute search with retry logic
         progress_placeholder.info("Executing search query...")
         try:
-            search_results = execute_tavily_search(tool, question)
+            search_results = execute_tavily_search(search_client, query)
         except Exception as search_error:
             progress_placeholder.error(f"Search failed after retries: {str(search_error)}")
             return {"keys": {"documents": documents, "question": question}}
         
-        if not search_results:
-            progress_placeholder.warning("No search results found")
-            return {"keys": {"documents": documents, "question": question}}
-        
-        # Process results
         progress_placeholder.info("Processing search results...")
         web_results = []
         for result in search_results:
-            # Extract and format relevant information
-            content = (
-                f"Title: {result.get('title', 'No title')}\n"
-                f"Content: {result.get('content', 'No content')}\n"
-            )
-            web_results.append(content)
-        
+            if not isinstance(result, dict):
+                continue
+            content = result.get("content")
+            if isinstance(content, str) and content.strip():
+                web_results.append(f"Title: {result.get('title', 'No title')}\nContent: {content.strip()}")
+
+        if not web_results:
+            progress_placeholder.warning("No search results found")
+            return {"keys": {"documents": documents, "question": question}}
+
         # Create document from results
         web_document = Document(
             page_content="\n\n".join(web_results),
             metadata={
                 "source": "tavily_search",
-                "query": question,
+                "query": query,
                 "result_count": len(web_results)
             }
         )
@@ -180,42 +181,55 @@ def load_documents(file_or_url: str, is_url: bool = True) -> list:
 st.subheader("Document Input")
 input_option = st.radio("Choose input method:", ["URL", "File Upload"])
 
-docs = None  
+import hashlib
+import uuid
 
-if input_option == "URL":
-    url = st.text_input("Enter document URL:", value=st.session_state.doc_url)
+url = st.text_input("Enter document URL:", value=st.session_state.doc_url) if input_option == "URL" else None
+uploaded_file = None if input_option == "URL" else st.file_uploader("Upload a document", type=["pdf", "txt", "md"])
+source_key = url or (hashlib.sha256(uploaded_file.getvalue()).hexdigest() if uploaded_file else None)
+
+
+def credential_fingerprint(*values) -> str:
+    """Identify credentials for change detection without keeping a second copy of them."""
+    digest = hashlib.sha256()
+    for value in values:
+        encoded = (value or "").encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big") + encoded)
+    return digest.hexdigest()
+
+
+# The retriever holds an authenticated Qdrant client and OpenAI embeddings, so it
+# is only reused while the source, the Qdrant connection and both credentials are
+# the ones it was built with.
+identity = (
+    st.session_state.qdrant_url,
+    input_option,
+    source_key,
+    credential_fingerprint(st.session_state.qdrant_api_key, st.session_state.openai_api_key),
+)
+if st.session_state.get("ingested_source") and st.session_state.get("ingested_source") != identity:
+    st.session_state.retriever = None
+    st.session_state.ingested_source = None
+
+if source_key and st.session_state.get("retriever") is None:
     if url:
         docs = load_documents(url, is_url=True)
-else:
-    uploaded_file = st.file_uploader("Upload a document", type=['pdf', 'txt', 'md'])
-    if uploaded_file:
-        # Create a temporary file to store the upload
-        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(uploaded_file.name)[1]) as tmp_file:
-            tmp_file.write(uploaded_file.getvalue())
-            docs = load_documents(tmp_file.name, is_url=False)
-        # Clean up the temporary file
-        os.unlink(tmp_file.name)
-
-# Streamlit re-runs this whole script on every widget interaction (e.g. asking a
-# question), so ingest only when the source actually changes — otherwise every
-# question would delete the collection and re-embed the entire document.
-source_key = url if input_option == "URL" else (uploaded_file.name if uploaded_file else None)
-
-if docs and st.session_state.get("ingested_source") != source_key:
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "document" + os.path.splitext(uploaded_file.name)[1])
+            with open(path, "wb") as output:
+                output.write(uploaded_file.getvalue())
+            docs = load_documents(path, is_url=False)
+    if not docs:
+        st.error("Could not load this source. Retry before asking questions.")
+        st.stop()
     text_splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
         chunk_size=500, chunk_overlap=100
     )
     all_splits = text_splitter.split_documents(docs)
 
     client = QdrantClient(url=st.session_state.qdrant_url, api_key=st.session_state.qdrant_api_key)
-    collection_name = "rag-qdrant"
-
-    try:
-        # Try to delete the collection if it exists
-        client.delete_collection(collection_name)
-    except Exception:
-        pass
-
+    collection_name = "rag_" + uuid.uuid4().hex
     client.create_collection(
         collection_name=collection_name,
         vectors_config=VectorParams(size=1536, distance=Distance.COSINE),
@@ -231,7 +245,7 @@ if docs and st.session_state.get("ingested_source") != source_key:
     # Add documents to the vectorstore
     vectorstore.add_documents(all_splits)
     retriever = vectorstore.as_retriever()
-    st.session_state.ingested_source = source_key
+    st.session_state.ingested_source = identity
     st.session_state.retriever = retriever
 elif st.session_state.get("retriever") is not None:
     retriever = st.session_state.retriever
@@ -254,17 +268,25 @@ def retrieve(state):
 
 
 def generate(state):
-    """Generate answer using Claude 3 model"""
+    """Generate answer using Claude Sonnet 5.5"""
     print("~-generate-~")
     state_dict = state["keys"]
     question, documents = state_dict["question"], state_dict["documents"]
+    if not documents:
+        return {
+            "keys": {
+                "documents": documents,
+                "question": question,
+                "generation": "No relevant sources found. Try another document or check web search settings.",
+            }
+        }
     try:
         prompt = PromptTemplate(template="""Based on the following context, please answer the question.
             Context: {context}
             Question: {question}
             Answer:""", input_variables=["context", "question"])
-        llm = ChatAnthropic(model="claude-sonnet-4-5", api_key=st.session_state.anthropic_api_key,
-                           temperature=0, max_tokens=1000)
+        llm = ChatAnthropic(model="claude-sonnet-5-5", api_key=st.session_state.anthropic_api_key,
+                           max_tokens=1000, model_kwargs={"thinking": {"type": "between_tools"}})
         context = "\n\n".join(doc.page_content for doc in documents)
 
         # Create and run chain
@@ -298,9 +320,11 @@ def grade_documents(state):
     state_dict = state["keys"]
     question = state_dict["question"]
     documents = state_dict["documents"]
+    if not documents:
+        return {"keys": {"documents": [], "question": question, "run_web_search": "Yes"}}
 
-    llm = ChatAnthropic(model="claude-sonnet-4-5", api_key=st.session_state.anthropic_api_key,
-                       temperature=0, max_tokens=1000)
+    llm = ChatAnthropic(model="claude-sonnet-5-5", api_key=st.session_state.anthropic_api_key,
+                       max_tokens=1000, model_kwargs={"thinking": {"type": "between_tools"}})
 
     prompt = PromptTemplate(template="""You are grading the relevance of a retrieved document to a user question.
         Return ONLY a JSON object with a "score" field that is either "yes" or "no".
@@ -324,29 +348,40 @@ def grade_documents(state):
     filtered_docs = []
     search = "No"
     
+    decoder = json.JSONDecoder()
+
     for d in documents:
         try:
             response = chain.invoke({"question": question, "context": d.page_content})
-            import re
-            json_match = re.search(r'\{.*\}', response)
-            if json_match:
-                response = json_match.group()
-            
-            import json
-            score = json.loads(response)
-            
-            if score.get("score") == "yes":
+            score = None
+            for idx, ch in enumerate(response):
+                if ch != "{":
+                    continue
+                try:
+                    candidate, _ = decoder.raw_decode(response, idx)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(candidate, dict) and "score" in candidate:
+                    score = candidate
+                    break
+
+            if score is None:
+                raise ValueError("No JSON object with 'score' found in grader response")
+
+            verdict = str(score.get("score", "")).strip().lower()
+            if verdict == "yes":
                 print("~-grade: document relevant-~")
                 filtered_docs.append(d)
             else:
                 print("~-grade: document not relevant-~")
                 search = "Yes"
-                
+
         except Exception as e:
             print(f"Error grading document: {str(e)}")
             # On error, keep the document to be safe
             filtered_docs.append(d)
             continue
+
 
     return {"keys": {"documents": filtered_docs, "question": question, "run_web_search": search}}
 
@@ -371,19 +406,21 @@ def transform_query(state):
 
     # Use Claude instead of Gemini
     llm = ChatAnthropic(
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-5-5",
         anthropic_api_key=st.session_state.anthropic_api_key,
-        temperature=0,
-        max_tokens=1000
+        max_tokens=1000,
+        model_kwargs={"thinking": {"type": "between_tools"}}
     )
 
     # Prompt
     chain = prompt | llm | StrOutputParser()
-    better_question = chain.invoke({"question": question})
+    try:
+        query = chain.invoke({"question": question}).strip()
+    except Exception:
+        st.warning("Query rewriting failed. Skipping web search.")
+        query = ""
 
-    return {
-        "keys": {"documents": documents, "question": better_question}
-    }
+    return {"keys": {"documents": documents, "question": question, "search_query": query}}
 
 
 def decide_to_generate(state):
@@ -391,8 +428,7 @@ def decide_to_generate(state):
     state_dict = state["keys"]
     search = state_dict["run_web_search"]
 
-    if search == "Yes":
-     
+    if search == "Yes" and st.session_state.tavily_api_key:
         print("~-decision: transform query and run web search-~")
         return "transform_query"
     else:

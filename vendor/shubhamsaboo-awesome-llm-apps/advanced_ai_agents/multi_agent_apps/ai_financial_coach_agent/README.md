@@ -47,6 +47,7 @@ Follow the steps below to set up and run the application:
      ```
      GOOGLE_API_KEY=your_api_key_here
      ```
+   - The app defaults to `gemini-3.5-flash-lite`; set `GEMINI_MODEL` to use another supported model.
 
 2. **Clone the Repository**:
    ```bash
@@ -67,7 +68,7 @@ Follow the steps below to set up and run the application:
 ## CSV File Format
 
 The application accepts CSV files with the following required columns:
-- `Date`: Transaction date in YYYY-MM-DD format
+- `Date`: Use YYYY-MM-DD or YYYYMMDD consistently throughout the file.
 - `Category`: Expense category
 - `Amount`: Transaction amount (supports currency symbols and comma formatting)
 
@@ -80,3 +81,7 @@ Date,Category,Amount
 ```
 
 A template CSV file can be downloaded directly from the application's sidebar.
+
+## Research a financial goal
+
+Expand **Research a financial goal** beneath the budget and debt inputs. Review the summary and enter OpenAI and SerpAPI keys to try the optional research step. The planner receives the research results only after a successful search. The coach does not attach the transaction CSV to this request.

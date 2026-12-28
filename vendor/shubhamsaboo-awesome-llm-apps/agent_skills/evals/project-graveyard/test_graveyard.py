@@ -18,12 +18,19 @@ What it proves (each caught a real bug during development, or guards one):
   - the shiny_object kill-chain names the right killer
   - config-touch ratio stays sane (once reported 111%)
   - --redact renames projects but keeps the kill-chain intact
+  - --redact keeps skipped repo names, relapse names and remote URLs out of the report
   - --state + --mark-resurrected + relapse detection
+  - the silence before a resurrection is not counted as a relapse
+  - malformed resurrection dates are handled gracefully without breaking day 14/15
+  - a hint inside another word (AuthorCard.tsx, "support to", sign_update) is no evidence
+  - LogIn, CheckOut, stripeclient/stripewebhook, Paddle billing/webhook, and emoji/WIP rewrites are caught
+  - deploy config in a subfolder counts, while fixture/vendor/node_modules/testdata/example copies do not
   - --json report structure
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,11 +53,11 @@ def days_ago(n):
     return (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%dT10:00:00")
 
 
-def repo(root, name):
+def repo(root, name, email=EMAIL):
     d = os.path.join(root, name)
     os.makedirs(d)
     subprocess.run(["git", "init", "-q"], cwd=d, check=True)
-    subprocess.run(["git", "config", "user.email", EMAIL], cwd=d, check=True)
+    subprocess.run(["git", "config", "user.email", email], cwd=d, check=True)
     subprocess.run(["git", "config", "user.name", "eval"], cwd=d, check=True)
     return d
 
@@ -100,6 +107,8 @@ def build_graveyard(root):
     commit(d, days_ago(105), "users", ["app/users.py"])
     commit(d, days_ago(91), "start stripe integration", ["app/stripe_checkout.py"])
     commit(d, days_ago(90), "fight stripe webhooks", ["app/billing.py"])
+    subprocess.run(["git", "remote", "add", "origin",
+                    "https://example.com/x/pay-wall-private.git"], cwd=d, check=True)
 
     # finished, not dead: silent 150d but deployed + pushed + documented
     # unversioned: a project folder that never got a git init
@@ -114,10 +123,48 @@ def build_graveyard(root):
                     "https://example.com/x/shipped-tool.git"], cwd=d, check=True)
 
 
+def build_lookalikes(root):
+    """Names that only contain a hint, each next to a project that has the real thing."""
+    for name, history in {
+        "blog": [("init", ["index.html", "Testimonials.tsx", "latest.json", "SPEC.md", "blog.spec"]),
+                 ("Show the author", ["AuthorCard.tsx"]), ("List the posts", ["BlogIndex.tsx"]),
+                 ("Sign artifacts", ["sign_update.py", "sign-upload.ts"])],
+        "members": [("init", ["index.html"]), ("Test it", ["Member.spec.ts"]), ("Log in", ["OAuthButton.tsx"])],
+        "signin-ui": [("init", ["index.html"]), ("Add login page", ["LogIn.tsx"])],
+        "pong": [("init", ["main.py"]), ("Move", ["paddle.py", "striped_ball.py", "stripes.css"])],
+        "ocr-svc": [("init", ["main.py"]), ("OCR hook", ["PaddleOCR/webhook.py", "paddle_ocr.py"])],
+        "shop": [("init", ["main.py", "test1.py"]), ("Pay", ["StripeWebhook.ts"])],
+        "checkout-ui": [("init", ["main.py"]), ("Pay", ["CheckOut.tsx"])],
+        "stripe-flat": [("init", ["main.py"]), ("Pay", ["stripeclient.ts", "stripewebhook.ts"])],
+        "paddle-pay": [("init", ["main.py"]), ("Paddle hooks", ["paddle_webhook.ts", "session.ts"])],
+        "paddle-split": [("init", ["main.py"]), ("Paddle client", ["paddle.ts"]),
+                         ("Hooks and session", ["webhook.ts", "session.ts"])],
+        "paddle-billing": [("init", ["main.py"]), ("Billing", ["billing/paddle.ts"])],
+        "csv": [("init", ["main.py"]), ("Add export to CSV", ["a.py"]), ("Add support to read Excel", ["b.py"]),
+                ("Change the port to 8080", ["c.py"]), ("Add rewrite rules for nginx", ["d.py"]),
+                ("🔧 Change the port to 8080", ["e.py"]), ("WIP: set port to 8080", ["f.py"])],
+        "spiral": [("init", ["main.py"]), ("refactor: switch to Polars", ["a.py"]), ("[#7] port to Rust", ["b.py"])],
+        "emoji-spiral": [("init", ["main.py"]), ("♻️ switch to Polars", ["a.py"]),
+                         ("🚧 WIP port to Rust", ["b.py"])],
+        "web-and-api": [("init", ["README.md", "api/main.py"]), ("Deploy", ["web/vercel.json"])],
+        "sample-deploys": [("init", ["README.md", "app.py"]),
+                           ("Add fixtures", ["fixtures/vercel.json", "vendor/pkg/vercel.json",
+                                             "node_modules/pkg/fly.toml", "testdata/render.yaml",
+                                             "examples/netlify.toml"])],
+    }.items():
+        d = repo(root, name)
+        for day, (msg, files) in enumerate(history):
+            commit(d, days_ago(200 - day), msg, files)
+
+
 def main():
     root = tempfile.mkdtemp(prefix="graveyard-eval-")
+    foreign_root = tempfile.mkdtemp(prefix="graveyard-foreign-eval-")
+    lookalike_root = tempfile.mkdtemp(prefix="graveyard-lookalike-eval-")
     try:
         build_graveyard(root)
+        d = repo(foreign_root, "payroll-internal-work", "boss@corp.example")
+        commit(d, days_ago(90), "init", ["README.md"])
 
         print("classification:")
         out = run(root, "--days", "45")
@@ -133,11 +180,71 @@ def main():
         check("config ratio is sane (<=100%)", "111%" not in out and "1.0%%" not in out)
         check("unversioned folder counted, not autopsied",
               "never-born" in out and "no git" in out)
+        plain_out = out
+
+        print("evidence:")
+        build_lookalikes(lookalike_root)
+        rpt = os.path.join(lookalike_root, "report.json")
+        run(lookalike_root, "--json", rpt)
+        with open(rpt) as f:
+            dead = {r["name"]: r for r in json.load(f)["dead"]}
+        causes = {name: [c[0] for c in r["causes"]] for name, r in dead.items()}
+        check("AuthorCard.tsx, BlogIndex.tsx and sign_update/sign-upload are not auth code",
+              causes["blog"] == ["unknown"], str(causes["blog"]))
+        check("OAuthButton.tsx is auth code", causes["members"] == ["auth_wall"], str(causes["members"]))
+        check("LogIn.tsx is auth code", causes["signin-ui"] == ["auth_wall"], str(causes["signin-ui"]))
+        check("the paddle and stripes of a Pong game are not payment code",
+              causes["pong"] == ["unknown"], str(causes["pong"]))
+        check("PaddleOCR is not payment code", causes["ocr-svc"] == ["unknown"], str(causes["ocr-svc"]))
+        check("StripeWebhook.ts is payment code", causes["shop"] == ["payments_wall"], str(causes["shop"]))
+        check("CheckOut.tsx is payment code", causes["checkout-ui"] == ["payments_wall"], str(causes["checkout-ui"]))
+        check("stripeclient.ts and stripewebhook.ts are payment code",
+              causes["stripe-flat"] == ["payments_wall"], str(causes["stripe-flat"]))
+        check("Paddle webhook + session gives payments_wall, not auth_wall",
+              causes["paddle-pay"] == ["payments_wall"], str(causes["paddle-pay"]))
+        check("split Paddle + webhook + session gives payments_wall, not auth_wall",
+              causes["paddle-split"] == ["payments_wall"], str(causes["paddle-split"]))
+        check("Paddle billing is payment code",
+              causes["paddle-billing"] == ["payments_wall"], str(causes["paddle-billing"]))
+        check("'support to' and 'the port to 8080' (incl. emoji/WIP) are not rewrites",
+              causes["csv"] == ["unknown"], str(causes["csv"]))
+        check("'switch to Polars' and 'port to Rust' are rewrites", causes["spiral"] == ["rewrite_spiral"], str(causes["spiral"]))
+        check("emoji/WIP rewrite prefixes are detected",
+              causes["emoji-spiral"] == ["rewrite_spiral"], str(causes["emoji-spiral"]))
+        tested = sorted(name for name, r in dead.items() if r["has_tests"])
+        check("Testimonials.tsx, latest.json and SPEC.md are not tests", tested == ["members", "shop"], str(tested))
+        check("deploy config in a subfolder is found", dead["web-and-api"]["has_deploy"])
+        check("fixture/vendor/node_modules/testdata/example deploy configs are ignored",
+              not dead["sample-deploys"]["has_deploy"])
 
         print("redaction:")
         out = run(root, "--days", "45", "--redact")
         check("names are redacted", "project-1" in out and "almost-shipped" not in out)
         check("kill-chain survives redaction", "killed by `project-" in out)
+        census = r"alive: \d+\s+finished: \d+\s+dead: \d+"
+        check("redaction preserves census and pulse scores",
+              re.findall(census, out) == re.findall(census, plain_out)
+              and re.findall(r"pulse \d+/100", out) == re.findall(r"pulse \d+/100", plain_out))
+
+        out = run(foreign_root, "--days", "45", "--redact")
+        check("redacted foreign skip shows count, not name",
+              "skipped as not-yours (by commit email): 1 repo(s)" in out
+              and "payroll-internal-work" not in out)
+        out = run(foreign_root, "--days", "45")
+        check("unredacted foreign skip still names repo",
+              "skipped as not-yours (by commit email): payroll-internal-work" in out)
+
+        no_repo_root = os.path.join(foreign_root, "no-repos")
+        unversioned_secret = os.path.join(no_repo_root, "unversioned-secret")
+        os.makedirs(unversioned_secret)
+        open(os.path.join(unversioned_secret, "package.json"), "w").write("{}\n")
+        out = run(no_repo_root, "--redact")
+        check("redacted no-repo branch counts unversioned folders without names",
+              "But 1 project folder(s) with no git at all" in out
+              and "unversioned-secret" not in out)
+        out = run(no_repo_root)
+        check("unredacted no-repo branch still names unversioned folders",
+              "But 1 project folder(s) with no git at all: unversioned-secret" in out)
 
         print("state and relapse:")
         state = os.path.join(root, "state.json")
@@ -149,14 +256,56 @@ def main():
               any(r["name"] == "shipped-tool" for r in s["last_scan"].get("finished", [])))
         out = run("--state", state, "--mark-resurrected", os.path.join(root, "almost-shipped"))
         check("resurrection is recorded", "recorded: almost-shipped" in out)
+        out = run(root, "--days", "45", "--state", state)
+        check("the silence before a resurrection is no relapse",
+              "no commit since" in out and "dying again" not in out, out.split("RELAPSE WATCH")[-1][:200])
         with open(state) as f:
             s = json.load(f)
+        s["resurrections"][0]["date"] = (datetime.now() - timedelta(days=14)).strftime("%Y-%m-%d")
+        with open(state, "w") as f:
+            json.dump(s, f)
+        out = run(root, "--days", "45", "--state", state)
+        check("day 14 resurrection without commits is not a relapse yet",
+              "no commit since" in out and "dying again" not in out, out.split("RELAPSE WATCH")[-1][:200])
+        s["resurrections"][0]["date"] = (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d")
+        with open(state, "w") as f:
+            json.dump(s, f)
+        out = run(root, "--days", "45", "--state", state)
+        check("day 15 resurrection without commits triggers relapse",
+              "silent for 15 days since" in out and "dying again" in out, out.split("RELAPSE WATCH")[-1][:200])
+        s["resurrections"][0]["date"] = "not-a-date"
+        with open(state, "w") as f:
+            json.dump(s, f)
+        malformed_res = subprocess.run([sys.executable, SCRIPT, root, "--days", "45", "--state", state, "--me", EMAIL],
+                                       capture_output=True, text=True)
+        check("malformed resurrection date does not crash",
+              malformed_res.returncode == 0 and "invalid" in malformed_res.stdout and "dying again" not in malformed_res.stdout,
+              malformed_res.stderr[:200])
+        malformed_redacted = run(root, "--days", "45", "--state", state, "--redact")
+        check("malformed resurrection date stays redacted under --redact",
+              "invalid" in malformed_redacted and "almost-shipped" not in malformed_redacted)
         s["resurrections"][0]["date"] = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
         with open(state, "w") as f:
             json.dump(s, f)
         out = run(root, "--days", "45", "--state", state)
         check("relapse is detected and named",
               "RELAPSE WATCH" in out and "almost-shipped" in out and "dying again" in out)
+        out = run(root, "--days", "45", "--state", state, "--redact")
+        check("redacted relapse uses project label",
+              "RELAPSE WATCH" in out
+              and re.search(r"- project-\d+: resurrected .* dying again", out) is not None
+              and "almost-shipped" not in out)
+
+        with open(state) as f:
+            s = json.load(f)
+        s["resurrections"].append({"path": os.path.join(root, "acme-secret-client"),
+                                   "name": "acme-secret-client", "date": days_ago(30)[:10]})
+        with open(state, "w") as f:
+            json.dump(s, f)
+        out = run(root, "--days", "45", "--state", state, "--redact")
+        check("missing redacted resurrection uses neutral label",
+              "a resurrected project" in out and "no longer found on disk" in out
+              and "acme-secret-client" not in out)
 
         print("json report:")
         rpt = os.path.join(root, "report.json")
@@ -167,6 +316,49 @@ def main():
               all(k in r for k in ("alive", "finished", "dead")))
         check("dead entries carry causes and pulse",
               all("causes" in d and "pulse" in d for d in r["dead"]))
+        redacted_rpt = os.path.join(root, "redacted-report.json")
+        run(root, "--days", "45", "--json", redacted_rpt, "--redact")
+        with open(redacted_rpt) as f:
+            redacted = json.load(f)
+        check("redacted JSON hides remote project identifiers",
+              "pay-wall-private" not in json.dumps(redacted)
+              and any(d["remote"] == "(redacted)" for d in redacted["dead"]))
+
+        print("scans with no dead repositories:")
+        for name in ("boiler-death", "almost-shipped", "pay-wall"):
+            commit(os.path.join(root, name), days_ago(1), "resume work", ["resumed.py"])
+        out = run(root, "--days", "45", "--json", rpt, "--state", state)
+        with open(rpt) as f:
+            current = json.load(f)
+        with open(state) as f:
+            current_state = json.load(f)
+        check("revived scan replaces stale dead report entries",
+              current["dead"] == [] and len(current["alive"]) == 4)
+        check("revived scan updates state and preserves resurrection history",
+              current_state["last_scan"]["dead"] == []
+              and len(current_state["last_scan"]["alive"]) == 4
+              and current_state["resurrections"] == s["resurrections"])
+        check("relapse watch reports recovery with no dead repositories",
+              "almost-shipped: resurrected" in out and "Holding." in out)
+
+        run(root, "--days", "45", "--json", redacted_rpt, "--redact")
+        with open(redacted_rpt) as f:
+            current = json.load(f)
+        check("empty dead report preserves redaction",
+              current["dead"] == [] and len(current["alive"]) == 4
+              and "almost-shipped" not in json.dumps(current))
+
+        stable_report = os.path.join(root, "stable-report.json")
+        run(os.path.join(root, "shipped-tool"), "--json", stable_report)
+        stable = json.load(open(stable_report)) if os.path.exists(stable_report) else {}
+        check("finished-only scan creates its requested report",
+              stable.get("dead") == [] and len(stable.get("finished", [])) == 1)
+
+        skipped_report = os.path.join(root, "skipped-report.json")
+        run(foreign_root, "--json", skipped_report)
+        skipped = json.load(open(skipped_report)) if os.path.exists(skipped_report) else {}
+        check("scan with only foreign repositories writes an empty census",
+              skipped.get("alive") == skipped.get("finished") == skipped.get("dead") == [])
 
         print()
         if all(checks):
@@ -176,6 +368,8 @@ def main():
         return 1
     finally:
         shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(foreign_root, ignore_errors=True)
+        shutil.rmtree(lookalike_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

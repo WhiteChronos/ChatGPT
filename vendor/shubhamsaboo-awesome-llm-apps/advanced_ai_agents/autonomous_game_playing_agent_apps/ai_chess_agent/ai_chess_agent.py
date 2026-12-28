@@ -1,7 +1,22 @@
+import os
 import chess
 import chess.svg
 import streamlit as st
 from autogen import ConversableAgent, register_function
+
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "").strip() or DEFAULT_OPENAI_MODEL
+
+
+def openai_config_entry(api_key):
+    """Build the AutoGen config_list entry for the selected OpenAI model."""
+    entry = {"model": OPENAI_MODEL, "api_key": api_key}
+    if OPENAI_MODEL.lower().startswith("gpt-6-luna"):
+        # GPT-6 Luna reasons by default, and Chat Completions only accepts its
+        # function calls with reasoning disabled. Other models (e.g. gpt-6.2-sol)
+        # reject "none", so the override is Luna-only.
+        entry["reasoning_effort"] = "none"
+    return entry
 
 if "openai_api_key" not in st.session_state:
     st.session_state.openai_api_key = None
@@ -47,6 +62,9 @@ def available_moves() -> str:
     return "Available moves are: " + ",".join(available_moves)
 
 def execute_move(move: str) -> str:
+    outcome = st.session_state.board.outcome()
+    if outcome is not None:
+        return f"Game is already over ({outcome.result()}). Start a new game to make another move."
     try:
         chess_move = chess.Move.from_uci(move)
         if chess_move not in st.session_state.board.legal_moves:
@@ -88,31 +106,30 @@ def execute_move(move: str) -> str:
     except ValueError:
         return f"Invalid move format: {move}. Please use UCI format (e.g., 'e2e4')."
 
+def check_game_over(msg):
+    return st.session_state.board.is_game_over()
+
 def check_made_move(msg):
     if st.session_state.made_move:
         st.session_state.made_move = False
         return True
     else:
-        return False
+        return check_game_over(msg)
 
 if st.session_state.openai_api_key:
     try:
         agent_white_config_list = [
-            {
-                "model": "gpt-4o-mini",
-                "api_key": st.session_state.openai_api_key,
-            },
+            openai_config_entry(st.session_state.openai_api_key),
         ]
 
         agent_black_config_list = [
-            {
-                "model": "gpt-4o-mini",
-                "api_key": st.session_state.openai_api_key,
-            },
+            openai_config_entry(st.session_state.openai_api_key),
         ]
 
         agent_white = ConversableAgent(
             name="Agent_White",  
+            is_termination_msg=check_game_over,
+            human_input_mode="NEVER",
             system_message="You are a professional chess player and you play as white. "
             "First call available_moves() first, to get list of legal available moves. "
             "Then call execute_move(move) to make a move.",
@@ -121,6 +138,8 @@ if st.session_state.openai_api_key:
 
         agent_black = ConversableAgent(
             name="Agent_Black",  
+            is_termination_msg=check_game_over,
+            human_input_mode="NEVER",
             system_message="You are a professional chess player and you play as black. "
             "First call available_moves() first, to get list of legal available moves. "
             "Then call execute_move(move) to make a move.",
@@ -189,10 +208,10 @@ if st.session_state.openai_api_key:
             ],
         )
 
-        st.info("""
+        st.info(f"""
 This chess game is played between two AG2 AI agents:
-- **Agent White**: A GPT-4o-mini powered chess player controlling white pieces
-- **Agent Black**: A GPT-4o-mini powered chess player controlling black pieces
+- **Agent White**: A `{OPENAI_MODEL}` powered chess player controlling white pieces
+- **Agent Black**: A `{OPENAI_MODEL}` powered chess player controlling black pieces
 
 The game is managed by a **Game Master** that:
 - Validates all moves

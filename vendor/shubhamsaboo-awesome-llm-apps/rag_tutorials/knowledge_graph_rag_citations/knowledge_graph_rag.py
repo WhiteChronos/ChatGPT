@@ -3,7 +3,7 @@ Knowledge Graph RAG with Verifiable Citations
 
 A Streamlit app demonstrating how Knowledge Graph-based RAG provides:
 1. Multi-hop reasoning across documents
-2. Verifiable source attribution for every claim
+2. Source references linked to retrieved passages
 3. Transparent reasoning traces
 
 This example uses Ollama for local LLM inference and Neo4j for the knowledge graph.
@@ -16,7 +16,7 @@ from neo4j import GraphDatabase
 from typing import List, Dict, Tuple
 import re
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import hashlib
 
@@ -52,25 +52,30 @@ class Relationship:
 
 @dataclass
 class Citation:
-    """Represents a verifiable citation for a claim."""
-    claim: str
+    """A source referenced by its original label in the model's answer."""
+    source_id: str
     source_document: str
     source_text: str
-    confidence: float
     reasoning_path: List[str]
 
 
 @dataclass
 class AnswerWithCitations:
-    """Final answer with full attribution."""
+    """The model's answer and the results of looking up its references."""
     answer: str
     citations: List[Citation]
     reasoning_trace: List[str]
+    unknown_references: List[str] = field(default_factory=list)
 
 
 # ============================================================================
 # Knowledge Graph Manager
 # ============================================================================
+
+def _entity_id(name: str, source_doc: str) -> str:
+    """Use the same document-scoped identity for nodes and relationship endpoints."""
+    return hashlib.md5(f"{name}_{source_doc}".encode()).hexdigest()[:12]
+
 
 class KnowledgeGraphManager:
     """Manages the Neo4j knowledge graph for RAG."""
@@ -111,14 +116,14 @@ class KnowledgeGraphManager:
         with self.driver.session() as session:
             session.run(
                 """
-                MATCH (a:Entity {name: $source})
-                MATCH (b:Entity {name: $target})
+                MATCH (a:Entity {id: $source_id})
+                MATCH (b:Entity {id: $target_id})
                 MERGE (a)-[r:RELATES_TO {type: $rel_type}]->(b)
                 SET r.description = $description,
                     r.source_doc = $source_doc
                 """,
-                source=rel.source,
-                target=rel.target,
+                source_id=_entity_id(rel.source, rel.source_doc),
+                target_id=_entity_id(rel.target, rel.source_doc),
                 rel_type=rel.relation_type,
                 description=rel.description,
                 source_doc=rel.source_doc
@@ -213,7 +218,7 @@ Respond in JSON format:
         
         entities = []
         for e in data.get('entities', []):
-            entity_id = hashlib.md5(f"{e['name']}_{source_doc}".encode()).hexdigest()[:12]
+            entity_id = _entity_id(e['name'], source_doc)
             entities.append(Entity(
                 id=entity_id,
                 name=e['name'],
@@ -249,11 +254,7 @@ def generate_answer_with_citations(
     graph: KnowledgeGraphManager,
     model: str = "llama3.2"
 ) -> AnswerWithCitations:
-    """
-    Generate an answer using multi-hop graph traversal with full citations.
-    
-    This is the core differentiator: every claim is traced back to source documents.
-    """
+    """Generate an answer and match its inline references to the graph context."""
     
     reasoning_trace = []
     citations = []
@@ -273,11 +274,17 @@ def generate_answer_with_citations(
     
     # Step 2: Multi-hop expansion
     all_context = []
+    seen_context = set()
     for entity in initial_results[:3]:
         reasoning_trace.append(f"🔗 Expanding from entity: {entity['name']}")
         related = graph.find_related_entities(entity['name'], hops=2)
         
-        for rel in related:
+        # An exact retrieval hit is evidence even when it has no graph edges.
+        for rel in [entity, *related]:
+            identity = (rel['name'], rel['source'], rel['chunk'])
+            if identity in seen_context:
+                continue
+            seen_context.add(identity)
             all_context.append({
                 "entity": rel['name'],
                 "description": rel['description'],
@@ -321,29 +328,29 @@ Provide a comprehensive answer with inline citations [1], [2], etc. for each cla
             messages=[{"role": "user", "content": answer_prompt}]
         )
         answer = response['message']['content']
-        reasoning_trace.append("✅ Generated answer with citations")
-        
-        # Step 5: Extract and verify citations
-        citation_refs = re.findall(r'\[(\d+)\]', answer)
-        
-        for ref in set(citation_refs):
-            key = f"[{ref}]"
-            if key in source_map:
-                src = source_map[key]
-                citations.append(Citation(
-                    claim=f"Reference {key}",
-                    source_document=src['document'],
-                    source_text=src['text'],
-                    confidence=0.85,
-                    reasoning_path=[f"Entity: {src['entity']}"]
-                ))
-        
-        reasoning_trace.append(f"🔒 Verified {len(citations)} citations")
-        
+
+        # Step 5: Resolve each distinct label in order of first mention.
+        references = dict.fromkeys(re.findall(r'\[\d+\]', answer))
+        unknown_references = []
+        for key in references:
+            if key not in source_map:
+                unknown_references.append(key)
+                continue
+            src = source_map[key]
+            citations.append(Citation(
+                source_id=key,
+                source_document=src['document'],
+                source_text=src['text'],
+                reasoning_path=[f"Entity: {src['entity']}"]
+            ))
+
+        reasoning_trace.append(f"Resolved {len(citations)} of {len(references)} distinct source references")
+
         return AnswerWithCitations(
             answer=answer,
             citations=citations,
-            reasoning_trace=reasoning_trace
+            reasoning_trace=reasoning_trace,
+            unknown_references=unknown_references
         )
         
     except Exception as e:
@@ -369,10 +376,10 @@ def main():
     st.markdown("""
     This demo shows how **Knowledge Graph-based RAG** provides:
     - **Multi-hop reasoning** across connected information
-    - **Verifiable source attribution** for every claim
+    - **Source references** linked to retrieved passages
     - **Transparent reasoning traces** you can audit
     
-    Unlike traditional vector RAG, every answer is traceable to its source documents.
+    Check each cited passage to see whether it supports the claim.
     """)
     
     # Sidebar configuration
@@ -449,7 +456,7 @@ def main():
                     st.info("Make sure Neo4j is running and Ollama has the model pulled.")
     
     with tab2:
-        st.header("Step 2: Ask Questions with Verifiable Answers")
+        st.header("Step 2: Ask Questions with Citations")
         
         if not st.session_state.graph_initialized:
             st.warning("⚠️ Please add documents to the knowledge graph first.")
@@ -476,15 +483,15 @@ def main():
                     
                     # Display citations
                     st.subheader("📚 Source Citations")
-                    if result.citations:
-                        for i, citation in enumerate(result.citations):
-                            with st.expander(f"Citation {i+1}: {citation.source_document}"):
-                                st.write(f"**Source Document:** {citation.source_document}")
-                                st.write(f"**Source Text:** {citation.source_text}")
-                                st.write(f"**Confidence:** {citation.confidence:.0%}")
-                                st.write(f"**Reasoning Path:** {' → '.join(citation.reasoning_path)}")
-                    else:
-                        st.info("No specific citations extracted for this answer.")
+                    if result.unknown_references:
+                        st.warning(f"Unknown source references: {', '.join(result.unknown_references)}")
+                    elif not result.citations:
+                        st.info("No source references in this answer.")
+                    for citation in result.citations:
+                        with st.expander(f"{citation.source_id} {citation.source_document}"):
+                            st.write(f"**Source Document:** {citation.source_document}")
+                            st.write(f"**Source Text:** {citation.source_text}")
+                            st.write(f"**Reasoning Path:** {' → '.join(citation.reasoning_path)}")
                         
                 except Exception as e:
                     st.error(f"Error: {e}")

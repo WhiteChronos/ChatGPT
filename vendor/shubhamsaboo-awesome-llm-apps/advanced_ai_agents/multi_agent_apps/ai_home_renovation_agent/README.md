@@ -3,7 +3,7 @@
 ### 🎓 FREE Step-by-Step Tutorial 
 **👉 [Click here to follow our complete step-by-step tutorial](https://www.theunwindai.com/p/build-an-ai-home-renovation-planner-agent-using-nano-banana) and learn how to build this from scratch with detailed code walkthroughs, explanations, and best practices.**
 
-A multi-agent system built with Google ADK that analyzes photos of your space, creates personalized renovation plans, and generates photorealistic renderings using Gemini 3 Flash and Gemini 3 Pro's multimodal capabilities.
+A multi-agent system built with Google ADK that analyzes photos of your space, creates personalized renovation plans, and generates photorealistic renderings using Gemini (`gemini-3.8-flash`, `gemini-3.1-pro-preview`, and `gemini-3-pro-image`, configurable via `GEMINI_FLASH_MODEL`, `GEMINI_PRO_MODEL`, and `GEMINI_IMAGE_MODEL`).
 
 ## Features
 
@@ -50,14 +50,14 @@ The system uses a **Coordinator/Dispatcher pattern** with three specialized agen
    ```bash
    export GOOGLE_API_KEY="your_gemini_api_key"
    ```
-   Or create a `.env` file:
+   Or copy `.env.example` to `.env` and set your key (optionally overriding `GEMINI_FLASH_MODEL`, `GEMINI_PRO_MODEL`, and `GEMINI_IMAGE_MODEL`):
    ```
    GOOGLE_API_KEY=your_gemini_api_key
    ```
 
 4. **Launch ADK Web** 
    ```bash
-   cd multi_agent_apps
+   cd ..
    adk web
    ```
 
@@ -109,6 +109,24 @@ Want modern farmhouse style with white shaker cabinets. Budget: $30k"
 - **generate_renovation_rendering**: Creates photorealistic renderings
 - **edit_renovation_rendering**: Refines renderings based on feedback
 - **Versioned artifacts**: Automatic version tracking for all renderings
+
+Rendering and editing use the GenAI asynchronous client so model requests and
+streamed responses leave the ADK event loop available for other requests. Each
+tool closes its client when it completes, fails, or is cancelled.
+
+## Offline regression tests
+
+Install the app requirements and `pytest`, then run from the repository root:
+
+```bash
+python -m pytest advanced_ai_agents/multi_agent_apps/ai_home_renovation_agent/test_async_rendering.py advanced_ai_agents/multi_agent_apps/tests/test_rendering_parts.py
+```
+
+The tests use real GenAI request and stream parsing with HTTP mock transports.
+They check event-loop progress during model I/O, cancellation and error cleanup,
+and the saved image bytes and versioned filename. Multipart-image regressions
+also cover text, thought previews, and empty chunks before the final image.
+No API key or network access is needed.
 
 ## Multi-Agent Pattern
 

@@ -24,6 +24,8 @@ st.set_page_config(
     layout="wide",
 )
 
+CLAUDE_MODEL = "claude-sonnet-5-5"
+
 
 @dataclass
 class Agent:
@@ -52,8 +54,8 @@ AGENTS = {
             "Use the available tools to read files and fetch repository data."
         ),
         mcp_servers=[
-            {"name": "github", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]},
-            {"name": "filesystem", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]},
+            {"name": "github", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github@2025.4.8"]},
+            {"name": "filesystem", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/tmp"]},
         ],
     ),
     "security_auditor": Agent(
@@ -73,8 +75,8 @@ AGENTS = {
             "Use the available tools to fetch content and inspect repositories."
         ),
         mcp_servers=[
-            {"name": "github", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]},
-            {"name": "fetch", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-fetch"]},
+            {"name": "github", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github@2025.4.8"]},
+            {"name": "fetch", "command": "uvx", "args": ["mcp-server-fetch==2026.12.25"]},
         ],
     ),
     "researcher": Agent(
@@ -91,8 +93,8 @@ AGENTS = {
             "Use the available tools to fetch web pages and save research notes."
         ),
         mcp_servers=[
-            {"name": "fetch", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-fetch"]},
-            {"name": "filesystem", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]},
+            {"name": "fetch", "command": "uvx", "args": ["mcp-server-fetch==2026.12.25"]},
+            {"name": "filesystem", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/tmp"]},
         ],
     ),
     "bim_engineer": Agent(
@@ -112,7 +114,7 @@ AGENTS = {
             "Use the available tools to read and write project files."
         ),
         mcp_servers=[
-            {"name": "filesystem", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]},
+            {"name": "filesystem", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/tmp"]},
         ],
     ),
 }
@@ -159,26 +161,50 @@ async def connect_mcp_servers(agent: Agent) -> tuple[AsyncExitStack, list[dict],
     all_tools = []
     session_map = {}
 
-    for srv_config in agent.mcp_servers:
-        env = {**os.environ}
-        if "env" in srv_config:
-            env.update(srv_config["env"])
+    try:
+        for srv_config in agent.mcp_servers:
+            env = {key: os.environ[key] for key in
+                   ("PATH", "HOME", "USER", "SYSTEMROOT", "TEMP", "TMP", "LANG")
+                   if key in os.environ}
+            if srv_config["name"] == "github" and "GITHUB_PERSONAL_ACCESS_TOKEN" in os.environ:
+                env["GITHUB_PERSONAL_ACCESS_TOKEN"] = os.environ["GITHUB_PERSONAL_ACCESS_TOKEN"]
+            if "env" in srv_config:
+                env.update(srv_config["env"])
 
-        params = StdioServerParameters(
-            command=srv_config["command"],
-            args=srv_config.get("args", []),
-            env=env,
-        )
+            params = StdioServerParameters(
+                command=srv_config["command"],
+                args=srv_config.get("args", []),
+                env=env,
+            )
 
-        stdio_transport = await stack.enter_async_context(stdio_client(params))
-        read_stream, write_stream = stdio_transport
-        session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
-        await session.initialize()
+            stdio_transport = await stack.enter_async_context(stdio_client(params))
+            read_stream, write_stream = stdio_transport
+            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+            await session.initialize()
 
-        result = await session.list_tools()
-        for tool in result.tools:
-            all_tools.append(mcp_tool_to_anthropic(tool))
-            session_map[tool.name] = session
+            result = await session.list_tools()
+            seen_cursors = set()
+            server_name = srv_config.get("name", srv_config["command"])
+            while True:
+                for tool in result.tools:
+                    if tool.name in session_map:
+                        raise ValueError(
+                            f"Duplicate MCP tool name {tool.name!r} from {server_name!r}; "
+                            "tool names must be unique across the agent's servers."
+                        )
+                    all_tools.append(mcp_tool_to_anthropic(tool))
+                    session_map[tool.name] = session
+
+                cursor = result.nextCursor
+                if cursor is None:
+                    break
+                if cursor in seen_cursors:
+                    raise ValueError(f"Repeated MCP tools cursor from {server_name!r}")
+                seen_cursors.add(cursor)
+                result = await session.list_tools(cursor=cursor)
+    except BaseException:
+        await stack.aclose()
+        raise
 
     return stack, all_tools, session_map
 
@@ -188,27 +214,36 @@ async def run_agent_async(client: Anthropic, agent: Agent, query: str, history: 
     messages = history + [{"role": "user", "content": query}]
 
     if not agent.mcp_servers:
-        response = client.messages.create(
-            model="claude-sonnet-4-20250514",
+        response = await asyncio.to_thread(
+            client.messages.create,
+            model=CLAUDE_MODEL,
             max_tokens=4096,
             system=agent.system_prompt,
             messages=messages,
+            thinking={"type": "between_tools"},
         )
-        return response.content[0].text
+        text_blocks = [b.text for b in response.content if b.type == "text"]
+        return "\n".join(text_blocks) if text_blocks else "No response generated."
 
     stack, tools, session_map = await connect_mcp_servers(agent)
 
     try:
-        response = client.messages.create(
-            model="claude-sonnet-4-20250514",
+        response = await asyncio.to_thread(
+            client.messages.create,
+            model=CLAUDE_MODEL,
             max_tokens=4096,
             system=agent.system_prompt,
             messages=messages,
             tools=tools,
+            thinking={"type": "between_tools"},
         )
 
         # Agentic loop: handle tool calls until we get a final text response
+        rounds_left = 20
         while response.stop_reason == "tool_use":
+            if not rounds_left:
+                raise RuntimeError("Tool round limit reached")
+            rounds_left -= 1
             tool_use_blocks = [b for b in response.content if b.type == "tool_use"]
             tool_results = []
 
@@ -235,6 +270,7 @@ async def run_agent_async(client: Anthropic, agent: Agent, query: str, history: 
                         "type": "tool_result",
                         "tool_use_id": tool_use.id,
                         "content": result_text,
+                        "is_error": bool(result.isError),
                     })
                 except Exception as e:
                     tool_results.append({
@@ -247,12 +283,14 @@ async def run_agent_async(client: Anthropic, agent: Agent, query: str, history: 
             messages.append({"role": "assistant", "content": response.content})
             messages.append({"role": "user", "content": tool_results})
 
-            response = client.messages.create(
-                model="claude-sonnet-4-20250514",
+            response = await asyncio.to_thread(
+                client.messages.create,
+                model=CLAUDE_MODEL,
                 max_tokens=4096,
                 system=agent.system_prompt,
                 messages=messages,
                 tools=tools,
+                thinking={"type": "between_tools"},
             )
 
         # Extract final text
@@ -282,8 +320,6 @@ def main():
         st.header("\U0001f511 Configuration")
         api_key = st.text_input("Anthropic API Key", type="password",
                                 help="Get yours at console.anthropic.com")
-        if api_key:
-            os.environ["ANTHROPIC_API_KEY"] = api_key
 
         st.markdown("---")
         st.header("\U0001f916 Agents")
