@@ -37,6 +37,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { rewriteRepositoryDocLinks } = require('./lib/repository-doc-links');
 
 const ROOT = path.join(__dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'manifests', 'pi-core.json');
@@ -86,8 +87,9 @@ function listFiles(dir, base) {
     if (entry.isSymbolicLink()) {
       fail(`symlink found in profile source: ${rel}`);
     } else if (entry.isDirectory()) {
+      if (['__pycache__', '.pytest_cache'].includes(entry.name)) continue;
       out.push(...listFiles(full, rel));
-    } else if (entry.isFile()) {
+    } else if (entry.isFile() && !/\.(pyc|pyo|pyd)$/i.test(entry.name)) {
       out.push({ full, rel });
     }
   }
@@ -97,6 +99,12 @@ function listFiles(dir, base) {
 function copyFile(src, dest) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(src, dest);
+}
+
+function copyMarkdownWithDocLinks(src, dest) {
+  const content = rewriteRepositoryDocLinks(fs.readFileSync(src, 'utf8'), src, dest, ROOT);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, content);
 }
 
 /** Parse YAML frontmatter minimally: returns { name, description } or null. */
@@ -145,6 +153,8 @@ for (const dirName of manifest.skills.include) {
         .replace(/^name:\s*["']?[^\n"']+["']?\s*$/m, `name: ${outName}`);
       fs.mkdirSync(path.dirname(path.join(destDir, f.rel)), { recursive: true });
       fs.writeFileSync(path.join(destDir, f.rel), content);
+    } else if (dirName === 'mcp-server-patterns' && f.rel === 'SKILL.md') {
+      copyMarkdownWithDocLinks(f.full, path.join(destDir, f.rel));
     } else {
       copyFile(f.full, path.join(destDir, f.rel));
     }
@@ -152,7 +162,10 @@ for (const dirName of manifest.skills.include) {
 }
 
 for (const file of manifest.commands.include) {
-  copyFile(path.join(COMMANDS_SRC, file), path.join(tmpDir, 'commands', file));
+  const source = path.join(COMMANDS_SRC, file);
+  const destination = path.join(tmpDir, 'commands', file);
+  if (file === 'plan-prd.md') copyMarkdownWithDocLinks(source, destination);
+  else copyFile(source, destination);
 }
 
 copyFile(path.join(ROOT, 'LICENSE'), path.join(tmpDir, 'LICENSE'));
