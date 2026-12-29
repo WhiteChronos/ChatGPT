@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const io = require('./context-profile-store-fs');
+const { sameFileIdentity } = require('./path-safety');
 const cache = new Map();
 const MAX_BYTES = 512 * 1024 * 1024;
 
@@ -14,11 +15,14 @@ function nativeFormat(header) {
     || header.subarray(0, 2).toString() === 'MZ';
 }
 
-function resolveExecutable(command) {
+const LABELS = { codex: 'Codex', claude: 'Claude Code' };
+
+function resolveExecutable(command, name = 'codex') {
+  if (!Object.hasOwn(LABELS, name)) throw new Error(`Unsupported native executable: ${name}`);
   const candidate = path.isAbsolute(command) ? command : (process.env.PATH || '').split(path.delimiter)
-    .filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, process.platform === 'win32' ? 'codex.exe' : 'codex'))
+    .filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, process.platform === 'win32' ? `${name}.exe` : name))
     .find(file => fs.existsSync(file));
-  if (!candidate) throw new Error('Native Codex executable was not found');
+  if (!candidate) throw new Error(`Native ${LABELS[name]} executable was not found`);
   let executable = fs.realpathSync(candidate);
   const before = io.inspect(executable);
   if (!before.stat.isFile() || before.stat.nlink !== 1 || before.stat.size < 4 || before.stat.size > MAX_BYTES) {
@@ -28,12 +32,12 @@ function resolveExecutable(command) {
   const fd = fs.openSync(executable, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const opened = fs.fstatSync(fd);
-    if (opened.dev !== before.stat.dev || opened.ino !== before.stat.ino || !opened.isFile()) throw new Error('Native executable identity changed');
+    if (!sameFileIdentity(opened, before.stat) || !opened.isFile()) throw new Error('Native executable identity changed');
     fs.readSync(fd, header, 0, 4, 0); io.recheck(before.chain);
   } finally { fs.closeSync(fd); }
   if (!nativeFormat(header)) {
     // Supported npm distribution: bind its platform binary, never only its JS shim.
-    if (path.basename(executable) !== 'codex.js') throw new Error('Native adapter requires a native Codex executable');
+    if (name !== 'codex' || path.basename(executable) !== 'codex.js') throw new Error(`Native adapter requires a native ${LABELS[name]} executable`);
     const packageName = `@openai/codex-${process.platform}-${process.arch}`;
     let manifest;
     try { manifest = createRequire(executable).resolve(`${packageName}/package.json`); }
@@ -59,7 +63,7 @@ function fingerprintExecutable(executable) {
   const fd = fs.openSync(executable, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const opened = fs.fstatSync(fd);
-    if (opened.ino !== before.stat.ino || opened.dev !== before.stat.dev || opened.size !== before.stat.size) throw new Error('Native executable changed during verification');
+    if (!sameFileIdentity(opened, before.stat) || opened.size !== before.stat.size) throw new Error('Native executable changed during verification');
     const hash = crypto.createHash('sha256'); const bytes = Buffer.alloc(512 * 1024); let total = 0;
     for (let count = fs.readSync(fd, bytes); count; count = fs.readSync(fd, bytes)) {
       if (total === 0 && !nativeFormat(bytes.subarray(0, count))) throw new Error('Native executable format is unsupported');
