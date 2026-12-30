@@ -68,7 +68,7 @@ GOOGLE_API_KEY=your_gemini_api_key
 
 ### 4. Launch ADK Web
 ```bash
-cd advanced_ai_agents/multi_agent_apps/agent_teams
+cd ..
 adk web
 ```
 
@@ -89,6 +89,10 @@ Navigate to the ADK Web interface and select **multimodal_uiux_feedback_agent_te
 - **State management**: Maintains context across the conversation
 - **Detailed prompts**: Generates ultra-specific prompts for high-quality results
 - **Sequential Processing**: Each agent builds on previous agent's analysis
+
+## Offline Tool Tests
+
+From this directory, run `python -m unittest test_tool_inputs -v` after installing the requirements. The tests use the real ADK runner, registered function tools, session state, artifact service, and GenAI SDK. The coordinator model and HTTP responses are supplied locally, so no API key or provider access is needed. They cover typed generation/edit inputs, reference-image loading, artifact bytes, and version state.
 
 ## Multi-Agent Architecture
 

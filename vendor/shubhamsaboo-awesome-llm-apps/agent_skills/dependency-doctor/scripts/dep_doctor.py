@@ -20,11 +20,16 @@ import sys
 PYTHON_NAME_RE = re.compile(
     r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?\s*(.*)$"
 )
+URL_REQUIREMENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+EGG_NAME_RE = re.compile(r"[#&]egg=([A-Za-z0-9][A-Za-z0-9._-]*)")
 EXACT_PIN_RE = re.compile(r"(?:^|,)\s*==\s*([^,;\s]+)")
 NPM_UNPINNED_RE = re.compile(r"^(?:|\*|latest|[xX](?:\.[xX*]){0,2})$")
 PYTHON_MARKER_RE = re.compile(
     r"^python_(full_)?version\s*(==|!=|<=|>=|<|>)\s*['\"](\d+(?:\.\d+){1,2})['\"]$",
     re.IGNORECASE,
+)
+POETRY_PYTHON_RE = re.compile(
+    r"^(==|!=|<=|>=|<|>|\^|~)?\s*(\d+(?:\.\d+){0,2})(?:\.(\*|[xX]))?$"
 )
 
 BACKPORTS = {
@@ -47,14 +52,16 @@ def normalize_name(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def new_entry(name, spec, line, ecosystem, marker=""):
+def new_entry(name, spec, line, ecosystem, marker="", section="", python_constraint=""):
     """Build the internal representation shared by all manifest parsers."""
     return {
-        "package": normalize_name(name),
+        "package": name.lower() if ecosystem == "npm" else normalize_name(name),
         "spec": spec.strip(),
         "line": line,
         "ecosystem": ecosystem,
         "marker": marker.strip(),
+        "section": section,
+        "python_constraint": python_constraint.strip(),
     }
 
 
@@ -66,6 +73,12 @@ def parse_python_requirement(value, line, ecosystem="python"):
     parts = value.split(";", 1)
     requirement = parts[0].strip()
     marker = parts[1].strip() if len(parts) == 2 else ""
+    if URL_REQUIREMENT_RE.match(requirement):
+        # A bare VCS or archive URL names its package only in #egg=.
+        egg = EGG_NAME_RE.search(requirement)
+        if not egg:
+            return None
+        return new_entry(egg.group(1), requirement, line, ecosystem, marker)
     match = PYTHON_NAME_RE.match(requirement)
     if not match:
         return None
@@ -114,6 +127,133 @@ def load_requirements(text):
     return entries
 
 
+def _compare_version(current, comparison, target):
+    comparisons = {
+        "==": current == target,
+        "!=": current != target,
+        "<=": current <= target,
+        ">=": current >= target,
+        "<": current < target,
+        ">": current > target,
+    }
+    return comparisons[comparison]
+
+
+def _poetry_clause_applies(part):
+    """Evaluate one comma-separated Poetry python clause against sys.version_info.
+
+    Returns (applies: bool, parsed: bool). Unrecognized clauses conservatively
+    return (True, False).
+    """
+    part = part.strip()
+    if not part or part in ("*", "x", "X"):
+        return True, True
+    match = POETRY_PYTHON_RE.match(part)
+    if not match:
+        return True, False
+    operator, version, wildcard = match.groups()
+    op = operator or "=="
+    numbers = [int(n) for n in version.split(".")]
+    current3 = tuple(sys.version_info[:3])
+
+    if wildcard:
+        if op not in ("==", "!="):
+            return True, False
+        prefix = tuple(numbers)
+        matched = current3[:len(prefix)] == prefix
+        return (matched if op == "==" else not matched), True
+
+    if op == "^":
+        lower = (tuple(numbers) + (0, 0, 0))[:3]
+        if numbers[0] > 0 or len(numbers) == 1:
+            upper = (numbers[0] + 1, 0, 0)
+        elif numbers[1] > 0 or len(numbers) == 2:
+            upper = (0, numbers[1] + 1, 0)
+        else:
+            upper = (0, 0, numbers[2] + 1)
+        return (lower <= current3 < upper), True
+
+    if op == "~":
+        lower = (tuple(numbers) + (0, 0, 0))[:3]
+        if len(numbers) == 1:
+            upper = (numbers[0] + 1, 0, 0)
+        else:
+            upper = (numbers[0], numbers[1] + 1, 0)
+        return (lower <= current3 < upper), True
+
+    if len(numbers) == 1:
+        major = numbers[0]
+        if op == "==":
+            return (current3[0] == major), True
+        if op == "!=":
+            return (current3[0] != major), True
+        if op == "<=":
+            return (current3[0] <= major), True
+        if op == ">":
+            return (current3[0] > major), True
+        return _compare_version(current3, op, (major, 0, 0)), True
+
+    width = 3 if len(numbers) == 3 else 2
+    current = tuple(sys.version_info[:width])
+    target = tuple(numbers)
+    return _compare_version(current, op, target), True
+
+
+def eval_poetry_python(constraint):
+    """Evaluate a Poetry ``python`` constraint with ``||`` unions and ``,`` intersections.
+
+    Returns (applies: bool, fully_parsed: bool).
+    """
+    constraint = (constraint or "").strip()
+    if not constraint or constraint == "*":
+        return True, True
+    branches = re.split(r"\|\|?", constraint)
+    any_applies = False
+    all_parsed = True
+    for branch in branches:
+        branch = branch.strip()
+        if not branch:
+            continue
+        branch_applies = True
+        for clause in branch.split(","):
+            ok, parsed = _poetry_clause_applies(clause)
+            if not parsed:
+                all_parsed = False
+            if not ok:
+                branch_applies = False
+        if branch_applies:
+            any_applies = True
+    return any_applies, all_parsed
+
+
+def poetry_entry(name, value, line):
+    """Read one Poetry dependency, given as a version string or a table."""
+    marker = ""
+    python_constraint = ""
+    is_version_spec = True
+    if isinstance(value, dict):
+        if "version" in value:
+            spec = str(value["version"])
+        else:
+            # A git, url, path or file source identifies the package, as a PEP 508
+            # direct reference does; never rewrite it into a PyPI exact pin.
+            spec = next(
+                (str(value[key]) for key in ("git", "url", "path", "file") if key in value),
+                "",
+            )
+            is_version_spec = False
+        platform = str(value.get("platform", "")).strip()
+        platform_clause = "sys_platform == '%s'" % platform if platform else ""
+        raw_markers = str(value.get("markers", "")).strip()
+        marker = " and ".join(clause for clause in (raw_markers, platform_clause) if clause)
+        python_constraint = str(value.get("python", "")).strip()
+    else:
+        spec = value if isinstance(value, str) else ""
+    if is_version_spec and re.match(r"^[0-9]+(?:\.[0-9A-Za-z-]+){0,3}$", spec):
+        spec = "==" + spec
+    return new_entry(name, spec, line, "python", marker, python_constraint=python_constraint)
+
+
 def load_pyproject(text):
     """Read PEP 621 and common Poetry dependency tables with tomllib."""
     try:
@@ -141,15 +281,10 @@ def load_pyproject(text):
     for name, value in poetry.items():
         if normalize_name(name) == "python":
             continue
-        if isinstance(value, str):
-            spec = value
-        elif isinstance(value, dict):
-            spec = str(value.get("version", ""))
-        else:
-            spec = ""
-        if re.match(r"^[0-9]+(?:\.[0-9A-Za-z-]+){0,3}$", spec):
-            spec = "==" + spec
-        entries.append(new_entry(name, spec, locate(name), "python"))
+        line = locate(name)
+        # A list holds one table per Python version or platform.
+        for item in value if isinstance(value, list) else [value]:
+            entries.append(poetry_entry(name, item, line))
     return entries
 
 
@@ -174,7 +309,7 @@ def load_package_json(text):
             continue
         for name, value in dependencies.items():
             spec = value if isinstance(value, str) else ""
-            entries.append(new_entry(name, spec, locate(name), "npm"))
+            entries.append(new_entry(name, spec, locate(name), "npm", section=section))
     return entries
 
 
@@ -203,9 +338,17 @@ def has_version_spec(entry):
 
 
 def marker_applies(entry):
-    """Evaluate simple Python-version markers, conservatively keeping others."""
+    """Evaluate simple Python-version markers and Poetry python constraints."""
+    if entry["ecosystem"] != "python":
+        return True
+    python_constraint = entry.get("python_constraint", "")
+    if python_constraint:
+        applies, _ = eval_poetry_python(python_constraint)
+        if not applies:
+            return False
+
     marker = entry["marker"]
-    if not marker or entry["ecosystem"] != "python" or re.search(r"\s+or\s+", marker, re.I):
+    if not marker or re.search(r"\s+or\s+", marker, re.I):
         return True
 
     for clause in re.split(r"\s+and\s+", marker, flags=re.IGNORECASE):
@@ -217,15 +360,7 @@ def marker_applies(entry):
         current = tuple(sys.version_info[:width])
         requested_parts = tuple(int(part) for part in requested.split("."))
         target = (requested_parts + (0,) * width)[:width]
-        comparisons = {
-            "==": current == target,
-            "!=": current != target,
-            "<=": current <= target,
-            ">=": current >= target,
-            "<": current < target,
-            ">": current > target,
-        }
-        if not comparisons[comparison]:
+        if not _compare_version(current, comparison, target):
             return False
     return True
 
@@ -244,10 +379,27 @@ def non_python_version_marker(entry):
 
 
 def has_differing_non_python_markers(left, right):
-    """Return whether entries are split across distinct non-Python markers."""
+    """Return whether entries are split across distinct non-Python markers or unresolved Python splits."""
     left_marker = non_python_version_marker(left)
     right_marker = non_python_version_marker(right)
-    return bool(left_marker and right_marker and left_marker != right_marker)
+    if left_marker and right_marker and left_marker != right_marker:
+        return True
+    left_py = left.get("python_constraint", "")
+    right_py = right.get("python_constraint", "")
+    if left_py and right_py and left_py != right_py:
+        _, left_parsed = eval_poetry_python(left_py)
+        _, right_parsed = eval_poetry_python(right_py)
+        if not (left_parsed and right_parsed):
+            return True
+    return False
+
+
+def is_peer_dev_pair(left, right):
+    """Return whether npm entries are the standard peer/development pair."""
+    return {left["section"], right["section"]} == {
+        "peerDependencies",
+        "devDependencies",
+    }
 
 
 def exact_pin(entry):
@@ -335,16 +487,22 @@ def offline_findings(entries):
     for (_ecosystem, package), package_entries in sorted(grouped.items()):
         if len(package_entries) < 2:
             continue
-        conflicting_pairs = [
+        comparable_pairs = [
             (left, right)
             for left, right in combinations(package_entries, 2)
+            if not is_peer_dev_pair(left, right)
+            and not has_differing_non_python_markers(left, right)
+        ]
+        if not comparable_pairs:
+            continue
+        conflicting_pairs = [
+            (left, right)
+            for left, right in comparable_pairs
             if exact_pin(left)
             and exact_pin(right)
             and exact_pin(left) != exact_pin(right)
             and not has_differing_non_python_markers(left, right)
         ]
-        lines = ", ".join(str(item["line"]) for item in package_entries)
-        representative = package_entries[1]
         if conflicting_pairs:
             conflict_entries = conflicting_pairs[0]
             conflict_lines = ", ".join(str(item["line"]) for item in conflict_entries)
@@ -358,7 +516,14 @@ def offline_findings(entries):
                 % package,
             ))
         else:
-            specs = {item["spec"] for item in package_entries}
+            duplicate_entries = [
+                entry
+                for entry in package_entries
+                if any(entry in pair for pair in comparable_pairs)
+            ]
+            lines = ", ".join(str(item["line"]) for item in duplicate_entries)
+            representative = duplicate_entries[1]
+            specs = {item["spec"] for item in duplicate_entries}
             detail = "the same constraint" if len(specs) == 1 else "separate constraints"
             findings.append(make_finding(
                 "medium",
@@ -404,9 +569,9 @@ def online_findings(entries):
         files = payload.get("releases", {}).get(version, [])
         if files and all(file_info.get("yanked", False) for file_info in files):
             reasons = sorted({
-                file_info.get("yanked_reason", "").strip()
+                (file_info.get("yanked_reason") or "").strip()
                 for file_info in files
-                if file_info.get("yanked_reason", "").strip()
+                if (file_info.get("yanked_reason") or "").strip()
             })
             reason = (" PyPI reason: " + "; ".join(reasons)) if reasons else ""
             findings.append(make_finding(
