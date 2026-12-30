@@ -20,6 +20,7 @@
 <p align="center">
   <strong>Language:</strong>
   <a href="../../README.md">English</a> |
+  <a href="../ar/README.md">العربية</a> |
   <a href="../pt-BR/README.md">Português (Brasil)</a> |
   <a href="../../README.zh-CN.md">简体中文</a> |
   <a href="../zh-TW/README.md">繁體中文</a> |
@@ -32,7 +33,8 @@
   <a href="../de-DE/README.md">Deutsch</a> |
   <a href="../es/README.md">Español</a> |
   <a href="../uk-UA/README.md">Українська</a> |
-  <a href="../pl/README.md">Polski</a>
+  <a href="../pl/README.md">Polski</a> |
+  <a href="../bn/README.md">বাংলা</a>
 </p>
 
 <p align="center">
@@ -139,13 +141,13 @@ plan -> test -> implement -> review -> verify -> remember -> improve
 
 ECC は MIT ライセンスのオープンソースです。現時点では Claude Code で最もよく機能し、サポート対象の Codex 同期パスを備え、Cursor、OpenCode、Gemini、Zed、GitHub Copilot、Antigravity、Qwen、その他のハーネス向けには機能が限定されたアダプターを提供しています。機能の同等性を前提にする前に、[サポート状況マトリクス](#プラットフォームサポート)を確認してください。
 
-68 の agents、293 の skills、94 のレガシー command シムに加えて、hooks、rules、メモリ、継続的学習、AgentShield セキュリティスキャンを利用できます。agents は計画、レビュー、ビルド修復、セキュリティ、アーキテクチャ、ドメイン作業に特化しています。
+72 の agents、329 の skills、99 のレガシー command シムに加えて、hooks、rules、メモリ、継続的学習、AgentShield セキュリティスキャンを利用できます。agents は計画、レビュー、ビルド修復、セキュリティ、アーキテクチャ、ドメイン作業に特化しています。
 
 | 含まれるもの     |        数 | 得られるもの                                                                          |
 | ---------------- | ----------: | ------------------------------------------------------------------------------------ |
-| Agents           |   68 agents | 計画、レビュー、ビルド修復、セキュリティ、アーキテクチャ、ドメイン作業                |
-| Skills           |  293 skills | TDD、リサーチ、セキュリティ、ドキュメント、フロントエンド、データ、ML、運用など       |
-| Commands         | 94 commands | ECC が skills ファーストの構成へ移行する間の便利なエントリーポイント                  |
+| Agents           |   72 agents | 計画、レビュー、ビルド修復、セキュリティ、アーキテクチャ、ドメイン作業                |
+| Skills           |  329 skills | TDD、リサーチ、セキュリティ、ドキュメント、フロントエンド、データ、ML、運用など       |
+| Commands         | 99 commands | ECC が skills ファーストの構成へ移行する間の便利なエントリーポイント                  |
 | Hooks とメモリ   |     ランタイム | 強制、セッションサマリー、継続的学習、instincts、コンテキスト制御                  |
 | Rules            |   選択式 | 言語やプロジェクトごとに選ぶ、常時ロードされる標準                                    |
 | AgentShield      |    同梱 | プロンプト、hooks、MCP 設定、パーミッション、シークレット、agent ファイルのスキャン    |
@@ -796,9 +798,9 @@ Kimi Code はインストールされた `.kimi-code/AGENTS.md` の指示と `.k
 
 ```text
 ECC/
-|-- agents/           # 委譲用の 68 の専門サブエージェント
-|-- skills/           # オンデマンドで読み込まれる 293 の再利用可能なワークフロー
-|-- commands/         # メンテナンスされている 94 のスラッシュコマンドシム
+|-- agents/           # 委譲用の 72 の専門サブエージェント
+|-- skills/           # オンデマンドで読み込まれる 329 の再利用可能なワークフロー
+|-- commands/         # メンテナンスされている 99 のスラッシュコマンドシム
 |-- rules/            # オプトインの共通標準と言語別標準
 |-- hooks/            # ランタイムの自動化と強制
 |-- scripts/          # インストール、修復、同期、オーケストレーション、チェック
@@ -820,7 +822,7 @@ ECC/
 |   |-- plugin.json         # Plugin メタデータとコンポーネントパス
 |   |-- marketplace.json    # /plugin marketplace add 用のマーケットプレイスカタログ
 |
-|-- agents/           # 委譲用の 67 の専門サブエージェント
+|-- agents/           # 委譲用の 72 の専門サブエージェント
 |   |-- planner.md           # 機能実装の計画
 |   |-- architect.md         # システム設計の意思決定
 |   |-- tdd-guide.md         # テスト駆動開発
@@ -847,6 +849,7 @@ ECC/
 |   |-- kotlin-reviewer.md   # Kotlin/Android/KMP コードレビュー
 |   |-- kotlin-build-resolver.md # Kotlin/Gradle ビルドエラー
 |   |-- harmonyos-app-resolver.md # HarmonyOS/ArkTS アプリ開発
+|   |-- ruby-reviewer.md     # Ruby/Rails コードレビュー
 |   |-- rust-reviewer.md     # Rust コードレビュー
 |   |-- rust-build-resolver.md # Rust ビルドエラーの解決
 |   |-- pytorch-build-resolver.md # PyTorch/CUDA トレーニングエラー
