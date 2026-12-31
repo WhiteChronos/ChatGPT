@@ -6,7 +6,9 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { spawnSync } = require('child_process');
+const { createRequire } = require('module');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 
@@ -16,6 +18,29 @@ function read(relativePath) {
 
 function readJson(relativePath) {
   return JSON.parse(read(relativePath));
+}
+
+function loadWindowsModule(relativePath, fileSystem) {
+  const filename = path.join(REPO_ROOT, relativePath);
+  const localRequire = createRequire(filename);
+  const module = { exports: {} };
+  vm.runInNewContext(read(relativePath), {
+    module,
+    exports: module.exports,
+    __filename: filename,
+    __dirname: path.dirname(filename),
+    Buffer,
+    URL,
+    process: { platform: 'win32', arch: 'x64' },
+    require(name) {
+      if (name === 'fs') return fileSystem;
+      if (name === './path-safety') {
+        return loadWindowsModule('scripts/lib/path-safety.js', fileSystem);
+      }
+      return localRequire(name);
+    },
+  }, { filename, timeout: 1000 });
+  return module.exports;
 }
 
 async function runTest(name, testFunction) {
@@ -56,6 +81,27 @@ function tarGzipFixture({
     Buffer.alloc(terminatorBlocks * 512),
     trailing,
   ]));
+}
+
+function writeNasikoInstallFixture(canonicalRoot) {
+  const { getQualifiedRelease, normalizePlatform } = require('../../scripts/lib/nasiko-release');
+  const normalized = normalizePlatform();
+  const release = getQualifiedRelease('v0.1.0');
+  const executable = path.join(canonicalRoot, normalized.binaryName);
+  const metadataPath = path.join(canonicalRoot, '.ecc-nasiko-install.json');
+  fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
+  fs.writeFileSync(metadataPath, `${JSON.stringify({
+    version: 'v0.1.0',
+    platform: release.os,
+    architecture: release.arch,
+    manifestDigest: release.manifestDigest,
+    artifactDigest: release.manifestDigest,
+    binaryDigest: release.binaryDigest,
+    installedPath: executable,
+    license: release.license,
+    sourceUrl: release.sourceUrl,
+  }, null, 2)}\n`, { mode: 0o600 });
+  return { executable, metadataPath };
 }
 
 async function main() {
@@ -209,6 +255,73 @@ async function main() {
         assert.strictEqual(fs.existsSync(lockPath), false);
       } finally { fs.rmSync(installRoot, { recursive: true, force: true }); }
     }],
+    ['fails closed without reopening when Windows lstat omits dev or stats disagree', () => {
+      const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-windows-recheck-'));
+      const executable = path.join(installRoot, 'nasiko.exe');
+      fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
+      const nativeNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
+      try {
+        for (const { lstatDev, fstatDev, isLink, expectedError } of [
+          { lstatDev: 0, fstatDev: 42, isLink: false, expectedError: /volume identity could not be verified/i },
+          { lstatDev: 42, fstatDev: 0, isLink: false, expectedError: /volume identity could not be verified/i },
+          { lstatDev: 99, fstatDev: 42, isLink: false, expectedError: /regular file, not a symlink/i },
+          { lstatDev: 42, fstatDev: 42, isLink: true, expectedError: /regular file, not a symlink/i },
+          { lstatDev: 42, fstatDev: 42, isLink: false, expectedError: null },
+        ]) {
+          const active = new Map();
+          const opened = [];
+          const closed = [];
+          const makeStats = (stats, dev, symlink = false) => Object.assign(
+            Object.create(Object.getPrototypeOf(stats)),
+            stats,
+            { dev, isSymbolicLink: () => symlink }
+          );
+          const fileSystem = {
+            ...fs,
+            constants: { ...fs.constants, O_NOFOLLOW: 0 },
+            lstatSync(target, options) {
+              const stats = fs.lstatSync(target, options);
+              return target === executable ? makeStats(stats, lstatDev, isLink) : stats;
+            },
+            openSync(target, flags, mode) {
+              const descriptor = fs.openSync(target, flags, mode);
+              if (target === executable) {
+                active.set(descriptor, fstatDev);
+                opened.push(descriptor);
+              }
+              return descriptor;
+            },
+            fstatSync(descriptor, options) {
+              const stats = fs.fstatSync(descriptor, options);
+              return active.has(descriptor) ? makeStats(stats, active.get(descriptor)) : stats;
+            },
+            closeSync(descriptor) {
+              fs.closeSync(descriptor);
+              if (active.delete(descriptor)) closed.push(descriptor);
+            },
+          };
+          try {
+            const { inspectInstalledNasiko } = loadWindowsModule('scripts/lib/nasiko-release.js', fileSystem);
+            if (expectedError) {
+              assert.throws(() => inspectInstalledNasiko(executable, () => null), expectedError);
+            } else {
+              const result = inspectInstalledNasiko(executable, () => null);
+              assert.strictEqual(result.installed, true);
+              assert.strictEqual(result.qualified, false);
+              assert.strictEqual(result.binaryDigest, sha256Digest('placeholder binary'));
+            }
+            assert.strictEqual(opened.length, 1);
+            assert.deepStrictEqual(closed, [...opened].reverse());
+            assert.strictEqual(active.size, 0);
+          } finally {
+            for (const descriptor of active.keys()) fs.closeSync(descriptor);
+          }
+        }
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW'), nativeNoFollow);
+      } finally {
+        fs.rmSync(installRoot, { recursive: true, force: true });
+      }
+    }],
     ['verifies manifest and blob digests before an atomic install', async () => {
       const { installNasiko } = require('../../scripts/lib/nasiko-release');
       const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-green-'));
@@ -274,6 +387,43 @@ async function main() {
         assert.strictEqual(fs.existsSync(path.join(installRoot, 'nasiko')), false);
         assert.strictEqual(fs.existsSync(path.join(installRoot, '.ecc-nasiko-install.json')), false);
       } finally {
+        fs.rmSync(installRoot, { recursive: true, force: true });
+      }
+    }],
+    ['identifies a missing qualified manifest without trying a tag or leaving an installed file', async () => {
+      const { EventEmitter } = require('events');
+      const https = require('https');
+      const { getQualifiedRelease, installNasiko } = require('../../scripts/lib/nasiko-release');
+      const release = getQualifiedRelease('v0.1.0', 'darwin', 'arm64');
+      const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-missing-pin-'));
+      const requests = [];
+      const get = https.get;
+      https.get = (url, _options, callback) => {
+        requests.push(url.href);
+        const request = new EventEmitter();
+        request.setTimeout = () => {};
+        process.nextTick(() => callback({ statusCode: 404, resume: () => {} }));
+        return request;
+      };
+      try {
+        await assert.rejects(
+          installNasiko({ version: 'v0.1.0', yes: true, installDir: installRoot }, {
+            platform: 'darwin', arch: 'arm64',
+          }),
+          error => {
+            assert.match(error.message, /qualified Nasiko v0\.1\.0 manifest for darwin\/arm64/i);
+            assert.match(error.message, /404/);
+            assert.match(error.message, /updated ECC qualification/i);
+            assert.ok(error.message.includes(release.manifestDigest));
+            return true;
+          },
+        );
+        assert.deepStrictEqual(requests, [
+          `https://registry.nasiko.dev/v2/nasiko/nasiko/manifests/${release.manifestDigest}`,
+        ]);
+        assert.deepStrictEqual(fs.readdirSync(installRoot), []);
+      } finally {
+        https.get = get;
         fs.rmSync(installRoot, { recursive: true, force: true });
       }
     }],
@@ -485,6 +635,45 @@ async function main() {
       assert.ok(packageJson.files.includes('scripts/lib/'));
       assert.ok(!packageJson.dependencies?.nasiko);
       assert.ok(!packageJson.optionalDependencies?.nasiko);
+    }],
+    ['global ecc --dry-run keeps nasiko install and uninstall read-only', () => {
+      const { normalizePlatform } = require('../../scripts/lib/nasiko-release');
+      const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-global-dry-run-'));
+      try {
+        const canonicalRoot = fs.realpathSync(installRoot);
+        const executable = path.join(canonicalRoot, normalizePlatform().binaryName);
+        const baseEnv = Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => key !== 'ECC_DRY_RUN')
+        );
+        const installPreview = spawnSync(process.execPath, [
+          path.join(REPO_ROOT, 'scripts', 'ecc.js'),
+          '--dry-run', 'nasiko', 'install', '--version', 'v0.1.0', '--yes',
+          '--install-dir', canonicalRoot, '--json',
+        ], { encoding: 'utf8', env: baseEnv });
+        assert.strictEqual(installPreview.status, 0, installPreview.stderr);
+        assert.strictEqual(JSON.parse(installPreview.stdout).dryRun, true);
+        assert.strictEqual(fs.existsSync(executable), false);
+
+        const { metadataPath } = writeNasikoInstallFixture(canonicalRoot);
+        const uninstallPreview = spawnSync(process.execPath, [
+          path.join(REPO_ROOT, 'scripts', 'ecc.js'),
+          '--dry-run', 'nasiko', 'uninstall', '--version', 'v0.1.0', '--yes',
+          '--install-dir', canonicalRoot, '--json',
+        ], { encoding: 'utf8', env: baseEnv });
+        assert.strictEqual(uninstallPreview.status, 0, uninstallPreview.stderr);
+        assert.strictEqual(JSON.parse(uninstallPreview.stdout).dryRun, true);
+        assert.strictEqual(fs.existsSync(executable), true);
+        assert.strictEqual(fs.existsSync(metadataPath), true);
+
+        const invalid = spawnSync(process.execPath, [
+          path.join(REPO_ROOT, 'scripts', 'nasiko.js'),
+          'install', '--version', 'v0.1.0', '--install-dir', canonicalRoot,
+        ], { encoding: 'utf8', env: { ...baseEnv, ECC_DRY_RUN: 'yes' } });
+        assert.strictEqual(invalid.status, 1);
+        assert.match(invalid.stderr, /ECC_DRY_RUN must be "1" or "0"/);
+      } finally {
+        fs.rmSync(installRoot, { recursive: true, force: true });
+      }
     }],
   ];
 

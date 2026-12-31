@@ -137,6 +137,7 @@ function runTests() {
         {
           tool: 'Edit',
           sync: [
+            'post:hookify-runtime',
             'post:edit:design-quality-check',
             'post:edit:accumulator',
             'post:edit:console-warn',
@@ -145,32 +146,32 @@ function runTests() {
             'post:ecc-metrics-bridge',
             'post:ecc-context-monitor'
           ],
-          async: ['post:quality-gate', 'post:observe:continuous-learning']
+          async: ['post:quality-gate', 'post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'Write',
-          sync: ['post:edit:design-quality-check', 'post:edit:accumulator', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:quality-gate', 'post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:edit:design-quality-check', 'post:edit:accumulator', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:quality-gate', 'post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'Bash',
-          sync: ['post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:bash:dispatcher', 'post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:bash:dispatcher', 'post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'PowerShell',
-          sync: ['post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'powershell',
-          sync: ['post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'Read',
-          sync: ['post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:observe:continuous-learning', 'post:capsule-recorder']
         }
       ];
 
@@ -206,6 +207,7 @@ function runTests() {
       }
       const ids = results.flatMap(result => previewedIds(result.stderr));
       assert.deepStrictEqual(ids, [
+        'post:hookify-runtime',
         'post:edit:design-quality-check',
         'post:edit:accumulator',
         'post:edit:console-warn',
@@ -214,7 +216,8 @@ function runTests() {
         'post:ecc-metrics-bridge',
         'post:ecc-context-monitor',
         'post:quality-gate',
-        'post:observe:continuous-learning'
+        'post:observe:continuous-learning',
+        'post:capsule-recorder'
       ]);
     })
   )
@@ -342,14 +345,14 @@ function runTests() {
         ECC_HOOK_PROFILE: 'minimal'
       });
       assert.strictEqual(minimalSync.status, 0, minimalSync.stderr);
-      assert.deepStrictEqual(previewedIds(minimalSync.stderr), ['post:ecc-metrics-bridge']);
+      assert.deepStrictEqual(previewedIds(minimalSync.stderr), ['post:hookify-runtime', 'post:ecc-metrics-bridge']);
 
       const minimalAsync = runDispatcher('async', 'Bash', {
         ECC_DRY_RUN: '1',
         ECC_HOOK_PROFILE: 'minimal'
       });
       assert.strictEqual(minimalAsync.status, 0, minimalAsync.stderr);
-      assert.deepStrictEqual(previewedIds(minimalAsync.stderr), ['post:bash:dispatcher'], 'bash dispatcher phase must stay reachable in minimal profile like main; its sub-hooks gate themselves');
+      assert.deepStrictEqual(previewedIds(minimalAsync.stderr), ['post:bash:dispatcher', 'post:capsule-recorder'], 'bash dispatcher phase must stay reachable in minimal profile like main; its sub-hooks gate themselves');
 
       const disabled = runDispatcher('sync', 'Edit', {
         ECC_DRY_RUN: '1',
@@ -595,6 +598,41 @@ function runTests() {
       assert.strictEqual(conflicting.stdout, envelope('kept warning'), 'last output should win when raw stdout cannot merge');
       assert.ok(conflicting.warning.includes('post:test:raw'), 'dropped hook IDs should be named');
       assert.ok(conflicting.warning.includes('post:test:ctx'));
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('an empty block reason remains blocking when sibling output fails', () => {
+      const { runHooks } = require(dispatcherPath);
+      const raw = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read' });
+      const result = runHooks(raw, [
+        {
+          id: 'post:test:block',
+          matcher: '*',
+          profiles: 'standard,strict',
+          run: () => ({ stdout: JSON.stringify({ decision: 'block', reason: '' }) })
+        },
+        {
+          id: 'post:test:context',
+          matcher: '*',
+          profiles: 'standard,strict',
+          run: () => ({ additionalContext: 'Keep this context.' })
+        },
+        {
+          id: 'post:test:failure',
+          matcher: '*',
+          profiles: 'standard,strict',
+          run: () => ({ exitCode: 7 })
+        }
+      ], { toolName: 'Read', env: { ECC_HOOK_PROFILE: 'standard' } });
+
+      const output = JSON.parse(result.stdout);
+      assert.strictEqual(output.decision, 'block');
+      assert.strictEqual(output.reason, '');
+      assert.strictEqual(output.hookSpecificOutput.additionalContext, 'Keep this context.');
+      assert.strictEqual(result.exitCode, 0);
     })
   )
     passed++;

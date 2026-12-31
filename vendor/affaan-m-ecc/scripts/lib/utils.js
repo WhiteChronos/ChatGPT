@@ -8,6 +8,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { execSync, spawnSync } = require('child_process');
+const { hasInvalidShellSyntax } = require('./trusted-command-syntax');
 
 // Platform detection
 const isWindows = process.platform === 'win32';
@@ -516,11 +517,7 @@ function runCommand(cmd, options = {}) {
     return { success: false, output: 'runCommand blocked: unrecognized command prefix' };
   }
 
-  // Reject shell metacharacters. $() and backticks are evaluated inside
-  // double quotes, so block $ and ` anywhere in cmd. Other operators
-  // (;|&) are literal inside quotes, so only check unquoted portions.
-  const unquoted = cmd.replace(/"[^"]*"/g, '').replace(/'[^']*'/g, '');
-  if (/[;|&\n]/.test(unquoted) || /[`$]/.test(cmd)) {
+  if (hasInvalidShellSyntax(cmd)) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
   }
 
@@ -537,25 +534,35 @@ function runCommand(cmd, options = {}) {
 }
 
 /**
- * Check if current directory is a git repository
+ * Check if current directory is a git repository.
+ * @param {object} [options] - Options forwarded to runCommand, including env.
  */
-function isGitRepo() {
-  return runCommand('git rev-parse --git-dir').success;
+function isGitRepo(options = {}) {
+  return runCommand('git rev-parse --git-dir', options).success;
 }
 
 /**
  * Get git modified files, optionally filtered by regex patterns
  * @param {string[]} patterns - Array of regex pattern strings to filter files.
  *   Invalid patterns are silently skipped.
+ * @param {object} [options] - Options forwarded to every Git subprocess.
  * @returns {string[]} Array of modified file paths
  */
-function getGitModifiedFiles(patterns = []) {
-  if (!isGitRepo()) return [];
+function getGitModifiedFiles(patterns = [], options = {}) {
+  if (!isGitRepo(options)) return [];
 
-  const result = runCommand('git diff --name-only HEAD');
-  if (!result.success) return [];
+  // Paths from the repository root even when diff.relative is set, and
+  // NUL-separated, because Git quotes non-ASCII and special names otherwise.
+  // Not through runCommand, whose trim() would cut a space or tab from the
+  // start of the first name.
+  const result = spawnSync('git', ['-c', 'diff.relative=false', 'diff', '--name-only', '-z', 'HEAD'], {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    ...options
+  });
+  if (result.error || result.status !== 0) return [];
 
-  let files = result.output.split('\n').filter(Boolean);
+  let files = result.stdout.split('\0').filter(Boolean);
 
   if (patterns.length > 0) {
     // Pre-compile patterns, skipping invalid ones

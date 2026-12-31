@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 
 const { readInstallState, validateInstallState } = require('../install-state');
-const { assertWithinTrustedRoot } = require('../path-safety');
+const { assertWithinTrustedRoot, sameFileIdentity } = require('../path-safety');
+const { isInertOpenCodePluginStub } = require('./hook-consent');
 
 const OPENCODE_TARGET = 'opencode';
 const INSTALL_STATE_NAME = 'ecc-install-state.json';
@@ -119,13 +120,11 @@ function hashFileNoFollow(filePath, fileSystem = fs) {
     const content = fileSystem.readFileSync(descriptor);
     const after = fileSystem.fstatSync(descriptor, { bigint: true });
     const finalPathStat = fileSystem.lstatSync(filePath, { bigint: true });
-    const unchanged = before.dev === after.dev
-      && before.ino === after.ino
+    const unchanged = sameFileIdentity(before, after)
       && before.size === after.size
       && before.mtimeMs === after.mtimeMs
       && before.ctimeMs === after.ctimeMs
-      && after.dev === finalPathStat.dev
-      && after.ino === finalPathStat.ino
+      && sameFileIdentity(after, finalPathStat)
       && after.size === finalPathStat.size
       && after.mtimeMs === finalPathStat.mtimeMs
       && after.ctimeMs === finalPathStat.ctimeMs;
@@ -210,7 +209,7 @@ function verifyManagedLegacyFile(operation, location, sourceRoot) {
   } catch (_error) {
     return { retainedPath: destinationPath };
   }
-  if (source.digest !== destination.digest) {
+  if (source.digest !== destination.digest && !isInertOpenCodePluginStub(destination.content)) {
     return { retainedPath: destinationPath };
   }
   return { destinationPath, digest: destination.digest, stat: destination.stat };
@@ -259,8 +258,7 @@ function removeVerifiedLegacyFile(entry, location, fileSystem = fs) {
     const quarantinedStat = fileSystem.lstatSync(quarantinePath, { bigint: true });
     const identityMatches = !quarantinedStat.isSymbolicLink()
       && quarantinedStat.isFile()
-      && quarantinedStat.dev === entry.stat.dev
-      && quarantinedStat.ino === entry.stat.ino;
+      && sameFileIdentity(quarantinedStat, entry.stat);
     if (!identityMatches) {
       const identityError = new Error(
         `Legacy OpenCode file changed during quarantine: ${safePath}`
