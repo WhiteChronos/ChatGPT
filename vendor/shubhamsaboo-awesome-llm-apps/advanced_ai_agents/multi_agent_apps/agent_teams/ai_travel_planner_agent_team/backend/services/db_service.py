@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import (
 )
 from loguru import logger
 
+from services.errors import SupersededAttempt
+
 # Database connection string from environment variable
 # Convert psycopg to SQLAlchemy format if needed
 DATABASE_URL = os.getenv("DATABASE_URL", "")
@@ -43,8 +45,9 @@ async def initialize_db_pool(pool_size: int = 10, max_overflow: int = 20) -> Non
 
     logger.info("Initializing SQLAlchemy engine and session factory")
 
+    engine = None
     try:
-        _engine = create_async_engine(
+        engine = create_async_engine(
             DATABASE_URL,
             echo=False,  # Set to True for SQL query logging
             pool_size=pool_size,
@@ -52,28 +55,32 @@ async def initialize_db_pool(pool_size: int = 10, max_overflow: int = 20) -> Non
             pool_pre_ping=True,  # Verify connections before using them
         )
 
-        _session_factory = async_sessionmaker(
-            _engine,
+        session_factory = async_sessionmaker(
+            engine,
             expire_on_commit=False,
             autoflush=False,
         )
 
         # Test the connection
-        async with _session_factory() as session:
+        async with session_factory() as session:
             await session.execute(text("SELECT 1"))
 
+        _engine, _session_factory = engine, session_factory
         logger.info("SQLAlchemy engine and session factory initialized successfully")
-    except Exception as e:
+    except BaseException as e:
+        if engine is not None:
+            await engine.dispose()
         logger.error(f"Failed to initialize SQLAlchemy engine and session factory: {e}")
         raise
 
 async def close_db_pool() -> None:
     """Close the SQLAlchemy engine and connection pool."""
-    global _engine
+    global _engine, _session_factory
     if _engine is not None:
         logger.info("Closing SQLAlchemy engine and connection pool")
-        await _engine.dispose()
-        _engine = None
+        engine = _engine
+        _engine, _session_factory = None, None
+        await engine.dispose()
 
 @asynccontextmanager
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
@@ -95,6 +102,10 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     async with _session_factory() as session:
         try:
             yield session
+        except SupersededAttempt:
+            # Expected when a retry replaces a running attempt; not a database fault.
+            await session.rollback()
+            raise
         except Exception as e:
             await session.rollback()
             logger.error(f"Database session operation failed: {e}")
