@@ -1,5 +1,31 @@
+import ast
+import operator
 import math
+from fractions import Fraction
+from statistics import pstdev
 from typing import Dict, Union, List
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Pow: operator.pow}
+
+
+def _number(node):
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        result = node.value
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        operand = _number(node.operand)
+        return -operand if isinstance(node.op, ast.USub) else operand
+    elif isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+        left, right = _number(node.left), _number(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 128:
+            raise ValueError("Exponent out of range")
+        result = _OPS[type(node.op)](left, right)
+    else:
+        raise ValueError("Expected arithmetic")
+    if isinstance(result, complex) or abs(result) > 1e300 or not math.isfinite(result):
+        raise ValueError("Result outside calculator range")
+    return result
+
 
 def calculate_basic_math(expression: str) -> Dict[str, Union[float, str]]:
     """
@@ -16,9 +42,15 @@ def calculate_basic_math(expression: str) -> Dict[str, Union[float, str]]:
         Dictionary containing the result and operation details
     """
     try:
-        # Remove any potentially dangerous characters and keep only safe ones
+        # Reject unsupported syntax rather than silently changing its meaning.
         allowed_chars = "0123456789+-*/.() "
-        safe_expression = ''.join(c for c in expression if c in allowed_chars)
+        if any(c not in allowed_chars and not c.isspace() for c in expression):
+            return {
+                "error": "Unsupported character in mathematical expression",
+                "expression": expression,
+                "status": "error"
+            }
+        safe_expression = expression.strip()
         
         if not safe_expression.strip():
             return {
@@ -26,8 +58,9 @@ def calculate_basic_math(expression: str) -> Dict[str, Union[float, str]]:
                 "status": "error"
             }
         
-        # Evaluate the expression
-        result = eval(safe_expression)
+        if len(expression) > 512:
+            raise ValueError("Expression too long")
+        result = _number(ast.parse(safe_expression, mode="eval").body)
         
         return {
             "result": float(result),
@@ -216,9 +249,20 @@ def calculate_statistics(numbers: List[float]) -> Dict[str, Union[float, str, in
             nums = [float(x) for x in numbers]
         except (ValueError, TypeError):
             return {"error": "All values must be numbers", "status": "error"}
+        if not all(math.isfinite(x) for x in nums):
+            return {"error": "All values must be finite numbers", "status": "error"}
         
-        # Calculate statistics
-        mean = sum(nums) / len(nums)
+        minimum, maximum = min(nums), max(nums)
+        span = maximum - minimum
+        if not math.isfinite(span):
+            return {"error": "The range is too large to represent", "status": "error"}
+
+        try:
+            total = math.fsum(nums)
+        except OverflowError:
+            # A partial sum can overflow before opposite signs cancel.
+            total = float(sum(map(Fraction, nums)))
+
         sorted_nums = sorted(nums)
         
         # Median
@@ -235,21 +279,22 @@ def calculate_statistics(numbers: List[float]) -> Dict[str, Union[float, str, in
         modes = [k for k, v in counts.items() if v == mode_count]
         
         # Standard deviation
-        variance = sum((x - mean) ** 2 for x in nums) / len(nums)
-        std_dev = math.sqrt(variance)
+        std_dev = pstdev(nums)
         
         return {
-            "count": len(nums),
-            "mean": round(mean, 2),
+            "count": n,
+            "mean": round(total / n, 2),
             "median": round(median, 2),
             "mode": modes[0] if len(modes) == 1 else modes,
-            "min": min(nums),
-            "max": max(nums),
-            "range": max(nums) - min(nums),
+            "min": minimum,
+            "max": maximum,
+            "range": span,
             "standard_deviation": round(std_dev, 2),
-            "sum": sum(nums),
+            "sum": total,
             "status": "success"
         }
+    except OverflowError:
+        return {"error": "Statistics exceed the floating-point range", "status": "error"}
     except Exception as e:
         return {
             "error": f"Error calculating statistics: {str(e)}",
@@ -286,4 +331,4 @@ def round_number(number: float, decimal_places: int = 2) -> Dict[str, Union[floa
         return {
             "error": f"Error rounding number: {str(e)}",
             "status": "error"
-        } 
+        }

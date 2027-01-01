@@ -18,7 +18,7 @@ This is built for the real earnings workflow: instead of reading a transcript af
 ### Quote-Anchored Signal Detection
 
 - Creates analyst cards only when the transcript contains a real investor signal
-- Anchors every card to the exact quote and timestamp that triggered it
+- Anchors each card to its quoted passage and timestamp, distinguishing figures such as 5%, 5.5%, and 50%
 - Filters out greetings, safe-harbor boilerplate, and generic upbeat commentary
 - Reveals cards as playback reaches the relevant moment in the call
 
@@ -44,7 +44,7 @@ This agent lives in `advanced_ai_agents/single_agent_apps/earnings_call_analyst_
 
 ```bash
 git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-cd advanced_ai_agents/single_agent_apps/earnings_call_analyst_agent
+cd awesome-llm-apps/advanced_ai_agents/single_agent_apps/earnings_call_analyst_agent
 ```
 
 2. Install the required dependencies:

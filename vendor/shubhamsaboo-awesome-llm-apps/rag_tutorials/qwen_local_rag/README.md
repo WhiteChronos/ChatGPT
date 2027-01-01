@@ -23,6 +23,7 @@ This RAG Application demonstrates how to build a powerful Retrieval-Augmented Ge
 - **🔄 Flexible Operation Modes**:
 
   - Toggle between RAG and direct LLM interaction
+  - Review earlier questions and answers in the current session or select **Clear Chat** to remove them. Each question still gets its own prompt.
   - Force web search when needed
   - Adjust similarity thresholds for document retrieval
 - **💾 Vector Database Integration**:
@@ -51,7 +52,7 @@ This RAG Application demonstrates how to build a powerful Retrieval-Augmented Ge
 
 ```bash
 git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-cd rag_tutorials/qwen_local_rag
+cd awesome-llm-apps/rag_tutorials/qwen_local_rag
 ```
 
 2. Install the required dependencies:

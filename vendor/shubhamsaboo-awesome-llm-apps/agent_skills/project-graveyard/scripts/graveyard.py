@@ -21,6 +21,7 @@ Python 3.8+, stdlib only. Read-only: never writes inside scanned repos.
 import argparse
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -40,25 +41,96 @@ CONFIG_FILES = {
     "Dockerfile", "docker-compose.yml", ".gitignore", "Makefile", ".env.example",
     "tailwind.config.js", "postcss.config.js", "next.config.js", "next.config.mjs",
 }
-DEPLOY_MARKERS = ["vercel.json", "netlify.toml", "fly.toml", "render.yaml", "Procfile",
-                  "app.yaml", "wrangler.toml", "railway.json", ".github/workflows"]
-AUTH_HINTS = ("auth", "oauth", "login", "signup", "session", "clerk", "passport",
-              "jwt", "next-auth", "supabase-auth")
-PAYMENT_HINTS = ("stripe", "billing", "payment", "checkout", "subscription", "paddle",
-                 "lemonsqueezy", "paywall")
+DEPLOY_MARKERS = ("app.yaml", ".github/workflows")
+DEPLOY_FILES = {"vercel.json", "netlify.toml", "fly.toml", "render.yaml", "Procfile",
+                "wrangler.toml", "wrangler.json", "wrangler.jsonc", "railway.toml",
+                "railway.json"}  # in any folder: web/vercel.json is one, too
+DEPLOY_IGNORE_DIRS = {
+    "fixture", "fixtures", "__fixtures__", "test_fixtures", "test-fixtures",
+    "vendor", "node_modules",
+    "testdata", "test_data", "test-data",
+    "example", "examples",
+}
+
+# These are searched in the output of path_words(), so that a hint inside another
+# word is no evidence: AuthorCard.tsx, BlogIndex.tsx, latest.json, Testimonials.tsx.
+AUTH_HINTS = re.compile(
+    r"auth(?!or(?!i[sz]))|\b(?:login|log in\b|signup|sign up\b|session|clerk|passport|jwt)"
+)
+PAYMENT_HINTS = re.compile(
+    r"\b(?:stripe(?!(?:d|s|y)\b)|billing|payment|checkout|check out\b|subscription"
+    r"|lemon ?squeezy|pay ?wall)"
+)
+PADDLE_HINT = re.compile(r"\bpaddle(?!ocr|paddle|(?:d|s|r|er)\b)")
+PADDLE_CONTEXT = re.compile(r"\b(?:webhook|billing|payment|checkout|subscription|invoice)|paddlewebhook")
+PADDLE_EXCLUDE = re.compile(r"\b(?:ocr|pong)\b|paddleocr|paddlepaddle")
+TEST_HINTS = re.compile(r"\b(?:unit)?tests?\b|\bspec (?!md|txt|ya?ml|json|html|pdf)\w+$")
+# "port to" and "switch to" also occur in "set the port to 8080" and "add a switch to the navbar".
+REWRITE = re.compile(
+    r"\brewrite\b(?! rules?\b)|\bmigrate to\b"
+    r"|(?:(?:^|[:;,&(\]])(?:(?:[^\w\s]|\s|wip\b)*\s+|\s*)|\band )(?:port|switch) to\b",
+    re.I,
+)
 
 
-def sh(args, cwd=None):
+# Each of these makes git read another repository, index or object store than the one in cwd, or keeps it from
+# finding the repository above cwd. A hook, `git rebase --exec` and a git alias all export some of them. This script
+# asks about the folders it was given, so it drops them from its own environment before it runs git.
+GIT_LOCATION_ENV = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
+)
+
+
+def sh(args, cwd=None, strip=True):
     """Run a command, return stdout or '' on any failure. Never raises."""
+    for name in GIT_LOCATION_ENV:
+        os.environ.pop(name, None)
     try:
         # Decode git output as UTF-8. With text=True and no encoding, Python uses
         # the locale default (cp1252 on Windows), which raises UnicodeDecodeError
         # on non-Latin-1 bytes in commit messages (emoji, em-dashes, …).
         out = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=30)
-        return out.stdout.strip() if out.returncode == 0 else ""
+        if out.returncode != 0:
+            return ""
+        return out.stdout.strip() if strip else out.stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+def git_paths(args, cwd):
+    """Run a git command that lists paths. With -z, git does not quote non-ASCII names."""
+    # With log.showSignature set, git prints signature checks between the paths.
+    out = sh(["git", "-c", "log.showSignature=false", *args, "-z"], cwd=cwd, strip=False)
+    return [p for p in out.split("\0") if p]
+
+
+def path_words(path):
+    """'src/AuthorCard.tsx' -> 'src author card tsx'"""
+    path = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", path)
+    return re.sub(r"[^a-z]+", " ", path.lower())
+
+
+def is_deploy_file(path):
+    parts = Path(path).parts
+    if any(p.lower() in DEPLOY_IGNORE_DIRS for p in parts[:-1]):
+        return False
+    return (path == "app.yaml"
+            or path.startswith(".github/workflows/")
+            or parts[-1] in DEPLOY_FILES)
+
+
+def has_paddle_payment(last_touched):
+    """Recognize Paddle in billing/webhook context while avoiding Pong and PaddleOCR."""
+    if any(PADDLE_HINT.search(f) and PADDLE_CONTEXT.search(f) and not PADDLE_EXCLUDE.search(f)
+           for f in last_touched):
+        return True
+    if any(PADDLE_EXCLUDE.search(f) for f in last_touched):
+        return False
+    return (any(PADDLE_HINT.search(f) for f in last_touched)
+            and any(PADDLE_CONTEXT.search(f) for f in last_touched))
 
 
 def find_repos(roots):
@@ -109,6 +181,11 @@ def find_unversioned(roots, repo_paths):
         root = Path(os.path.expanduser(root))
         if not root.is_dir():
             continue
+        # find_repos walks down, so it won't see a worktree that starts above root. If that worktree
+        # tracks a file under root, the folders here are part of its story. If it tracks none
+        # (a git-inited home or Desktop folder), they are as unversioned as before.
+        if sh(["git", "rev-parse", "--is-inside-work-tree"], cwd=root) == "true" and git_paths(["ls-files"], root):
+            continue
         base_depth = len(root.parts)
         for dirpath, dirs, files in os.walk(root):
             p = Path(dirpath)
@@ -147,25 +224,22 @@ def read_repo(path, my_emails):
             if my_emails else len(commits))
     remote = sh(["git", "remote", "get-url", "origin"], cwd=path)
 
-    files = sh(["git", "ls-files"], cwd=path).splitlines()
+    files = git_paths(["ls-files"], path)
     file_names = {Path(f).name for f in files}
     top_dirs = {f.split("/")[0] for f in files if "/" in f}
 
     # files touched by the last 3 commits — where it died
-    last_touched = sh(["git", "log", "-3", "--name-only", "--format="], cwd=path).lower()
+    last_touched = [path_words(f) for f in
+                    git_paths(["log", "-3", "--name-only", "--format="], path)]
 
-    has_deploy = any(
-        m in files or any(f.startswith(m) for f in files) for m in DEPLOY_MARKERS
-    )
-    has_tests = any("test" in f.lower() or "spec" in f.lower() for f in files)
+    has_deploy = any(is_deploy_file(f) for f in files)
+    has_tests = any(TEST_HINTS.search(path_words(f)) for f in files)
     has_tags = bool(sh(["git", "tag", "--list"], cwd=path))
     has_readme = any(n.lower().startswith("readme") for n in file_names)
 
     # how much of the history is config-shuffling vs actual code
     # (--format= keeps the output to file paths only, one per touch)
-    touches = [l for l in
-               sh(["git", "log", "--name-only", "--format=", "--no-merges"], cwd=path).splitlines()
-               if l.strip()]
+    touches = git_paths(["log", "--name-only", "--format=", "--no-merges"], path)
     config_touches = sum(1 for l in touches if Path(l).name in CONFIG_FILES)
     total_touches = len(touches)
 
@@ -223,9 +297,9 @@ def autopsy(repo, all_repos):
         ))
 
     last = repo["last_touched"]
-    if any(h in last for h in PAYMENT_HINTS):
+    if any(PAYMENT_HINTS.search(f) for f in last) or has_paddle_payment(last):
         findings.append(("payments_wall", "the final commits touch payment code — died at the checkout"))
-    elif any(h in last for h in AUTH_HINTS):
+    elif any(AUTH_HINTS.search(f) for f in last):
         findings.append(("auth_wall", "the final commits touch auth code — died at the login screen"))
 
     if repo["config_ratio"] >= 0.6 and repo["commits"] >= 5:
@@ -243,8 +317,7 @@ def autopsy(repo, all_repos):
             "It worked. It just never shipped." % (repo["commits"], "present" if repo["has_tests"] else "absent"),
         ))
 
-    rewrite_msgs = [m for m in repo["messages"]
-                    if any(w in m.lower() for w in ("rewrite", "migrate to", "port to", "switch to"))]
+    rewrite_msgs = [m for m in repo["messages"] if REWRITE.search(m)]
     if len(rewrite_msgs) >= 2:
         findings.append((
             "rewrite_spiral",
@@ -316,7 +389,7 @@ def main(argv=None):
                     help="include repos where you authored <20%% of commits (clones, forks, work checkouts)")
     ap.add_argument("--max", type=int, default=60, dest="max_repos", help="stop after N repos (default 60)")
     ap.add_argument("--redact", action="store_true",
-                    help="replace project names with project-1..n (for sharing the report)")
+                    help="replace project names with project-1..n and hide other repo names and remote URLs (for sharing the report)")
     ap.add_argument("--me", action="append", default=[], metavar="EMAIL",
                     help="extra email(s) you commit under (work address, web edits, "
                          "builder tools). Repeatable. Repos authored by these count as yours.")
@@ -344,7 +417,8 @@ def main(argv=None):
             print("error: --mark-resurrected needs --state FILE to write into", file=sys.stderr)
             return 2
         target = str(Path(os.path.expanduser(args.mark_resurrected)).resolve())
-        state["resurrections"] = [r for r in state["resurrections"] if r["path"] != target]
+        state["resurrections"] = [r for r in state["resurrections"]
+                                  if isinstance(r, dict) and r.get("path") != target]
         state["resurrections"].append({"path": target, "name": Path(target).name,
                                        "date": datetime.now().strftime("%Y-%m-%d")})
         with open(args.state, "w") as f:
@@ -364,8 +438,11 @@ def main(argv=None):
     if not paths:
         print("No git repos found under: %s" % ", ".join(roots))
         if unversioned:
-            print("But %d project folder(s) with no git at all: %s"
-                  % (len(unversioned), ", ".join(p.name for p in unversioned[:8])))
+            if args.redact:
+                print("But %d project folder(s) with no git at all" % len(unversioned))
+            else:
+                print("But %d project folder(s) with no git at all: %s"
+                      % (len(unversioned), ", ".join(p.name for p in unversioned[:8])))
             print("No history means no autopsy — get them under git before they rot further.")
         print("Pass the directories where your projects actually live.")
         return 1
@@ -397,6 +474,8 @@ def main(argv=None):
             r["real_path"] = r["path"]
             r["name"] = "project-%d" % i
             r["path"] = "(redacted)"
+            if r["remote"]:
+                r["remote"] = "(redacted)"
 
     cutoff = datetime.now().timestamp() - args.days * 86400
     silent = [r for r in repos if r["last"] < cutoff]
@@ -437,8 +516,11 @@ def main(argv=None):
         print("finished (shipped, just stable — not corpses): %s"
               % ", ".join(r["name"] for r in finished[:8]))
     if skipped:
-        print("skipped as not-yours (by commit email): %s" % ", ".join(s.split(" (")[0] for s in skipped[:10])
-              + (" …" if len(skipped) > 10 else ""))
+        if args.redact:
+            print("skipped as not-yours (by commit email): %d repo(s)" % len(skipped))
+        else:
+            print("skipped as not-yours (by commit email): %s" % ", ".join(s.split(" (")[0] for s in skipped[:10])
+                  + (" …" if len(skipped) > 10 else ""))
         print("  (yours under another email? rerun with --me that@email.com, or --include-foreign)")
     if unversioned:
         if args.redact:
@@ -451,72 +533,99 @@ def main(argv=None):
         print("  no history means no autopsy; `git init` is the only medicine here")
     if not dead:
         print("\nNo corpses. Either you finish everything or you delete the evidence.")
-        return 0
-    print("combined lifespan of the dead: ~%d days of your life" % total_days)
-    oldest = min(dead, key=lambda r: r["last"])
-    print("oldest corpse: %s (silent since %s)" % (oldest["name"], fmt_date(oldest["last"])))
+    else:
+        print("combined lifespan of the dead: ~%d days of your life" % total_days)
+        oldest = min(dead, key=lambda r: r["last"])
+        print("oldest corpse: %s (silent since %s)" % (oldest["name"], fmt_date(oldest["last"])))
 
-    # ---- the dead ----
-    print("\nTHE DEAD" + " " * 24 + "lived      commits  cause of death")
-    print("-" * 60)
-    for r in dead:
-        cause = r["causes"][0][0].replace("_", " ")
-        print("%-30s %4dd %9d   %s" % (r["name"][:30], r["lifespan_days"], r["commits"], cause))
+        # ---- the dead ----
+        print("\nTHE DEAD" + " " * 24 + "lived      commits  cause of death")
+        print("-" * 60)
+        for r in dead:
+            cause = r["causes"][0][0].replace("_", " ")
+            print("%-30s %4dd %9d   %s" % (r["name"][:30], r["lifespan_days"], r["commits"], cause))
 
-    # ---- patterns ----
-    print("\nPATTERNS")
-    print("-" * 60)
-    spans = [r["lifespan_days"] for r in dead]
-    med_span = statistics.median(spans)
-    print("- median lifespan of a dead project: %d day%s" % (med_span, "" if med_span == 1 else "s"))
-    burst = [r for r in dead if r["lifespan_days"] <= 1 and r["commits"] >= 5]
-    if len(burst) >= 2:
-        print("- %d projects lived exactly one day: built in a single burst, never reopened." % len(burst))
-    shiny = [r for r in dead if r["causes"][0][0] == "shiny_object"]
-    if shiny:
-        print("- %d of %d were killed by a newer project. You don't abandon projects;"
-              % (len(shiny), len(dead)))
-        print("  you leave them for younger ones.")
-    walls = [r for r in dead if r["causes"][0][0] in ("auth_wall", "payments_wall")]
-    if len(walls) >= 2:
-        print("- %d projects died at the same wall (auth/payments). That wall isn't moving;" % len(walls))
-        print("  your approach to it has to.")
-    fear = [r for r in dead if any(c[0] == "deploy_fear" for c in r["causes"])]
-    if fear:
-        print("- %d finished project(s) never shipped. Building was never the problem." % len(fear))
+        # ---- patterns ----
+        print("\nPATTERNS")
+        print("-" * 60)
+        spans = [r["lifespan_days"] for r in dead]
+        med_span = statistics.median(spans)
+        print("- median lifespan of a dead project: %d day%s" % (med_span, "" if med_span == 1 else "s"))
+        burst = [r for r in dead if r["lifespan_days"] <= 1 and r["commits"] >= 5]
+        if len(burst) >= 2:
+            print("- %d projects lived exactly one day: built in a single burst, never reopened." % len(burst))
+        shiny = [r for r in dead if r["causes"][0][0] == "shiny_object"]
+        if shiny:
+            print("- %d of %d were killed by a newer project. You don't abandon projects;"
+                  % (len(shiny), len(dead)))
+            print("  you leave them for younger ones.")
+        walls = [r for r in dead if r["causes"][0][0] in ("auth_wall", "payments_wall")]
+        if len(walls) >= 2:
+            print("- %d projects died at the same wall (auth/payments). That wall isn't moving;" % len(walls))
+            print("  your approach to it has to.")
+        fear = [r for r in dead if any(c[0] == "deploy_fear" for c in r["causes"])]
+        if fear:
+            print("- %d finished project(s) never shipped. Building was never the problem." % len(fear))
 
     # ---- relapse watch: hold past resurrections to their promise ----
-    if state["resurrections"]:
+    if isinstance(state.get("resurrections"), list) and state["resurrections"]:
         by_path = {r.get("real_path", r["path"]): r for r in repos}
         lines = []
+        now = datetime.now()
+        now_ts = now.timestamp()
         for res in state["resurrections"]:
+            if not isinstance(res, dict) or not res.get("path"):
+                continue
             r = by_path.get(res["path"])
+            date_str = res.get("date")
+            shown_date = date_str if isinstance(date_str, str) and date_str else "(unknown date)"
             if r is None:
                 lines.append("- %s: resurrected %s, no longer found on disk. Buried for good, or moved."
-                             % (res["name"], res["date"]))
+                             % ("a resurrected project" if args.redact else res.get("name", Path(res["path"]).name),
+                                shown_date))
                 continue
-            silent_days = int((datetime.now().timestamp() - r["last"]) / 86400)
+            name = r["name"] if args.redact else res.get("name", r["name"])
+            # the silence before the resurrection is why there was one; it is no relapse
+            try:
+                back_dt = datetime.strptime(date_str, "%Y-%m-%d") if isinstance(date_str, str) else None
+            except ValueError:
+                back_dt = None
+            if back_dt is None:
+                silent_days = max(0, int((now_ts - r["last"]) / 86400))
+                lines.append("- %s: resurrection date %r is invalid; last commit %dd ago."
+                             % (name, date_str, silent_days))
+                continue
+            back = back_dt.timestamp()
+            if r["last"] < back:
+                silent_days = max(0, (now.date() - back_dt.date()).days)
+            else:
+                silent_days = max(0, int((now_ts - r["last"]) / 86400))
             if silent_days > 14:
                 lines.append("- %s: resurrected %s, silent for %d days since. It's dying again — "
-                             "decide: recommit or bury it honestly." % (res["name"], res["date"], silent_days))
+                             "decide: recommit or bury it honestly." % (name, date_str, silent_days))
+            elif r["last"] < back:
+                lines.append("- %s: resurrected %s, no commit since. The first one is due."
+                             % (name, date_str))
             else:
                 lines.append("- %s: resurrected %s, last commit %dd ago. Holding."
-                             % (res["name"], res["date"], silent_days))
-        print("\nRELAPSE WATCH")
-        print("-" * 60)
-        for l in lines:
-            print(l)
+                             % (name, date_str, silent_days))
+        if lines:
+            print("\nRELAPSE WATCH")
+            print("-" * 60)
+            for l in lines:
+                print(l)
 
-    # ---- pulse ----
-    print("\nSTRONGEST PULSE --------/\\_/\\-------- (most resurrectable)")
-    print("-" * 60)
-    for r in sorted(dead, key=lambda r: r["pulse"], reverse=True)[:3]:
-        print("%-30s pulse %d/100" % (r["name"][:30], r["pulse"]))
-        print("   evidence: %s" % ("; ".join(r["pulse_why"]) or "not much"))
-        print("   cause:    %s" % r["causes"][0][1])
-        if r["missing"]:
-            print("   to ship:  needs %s" % ", ".join(r["missing"]))
-    print()
+    if dead:
+        # ---- pulse ----
+        print("\nSTRONGEST PULSE --------/\\_/\\-------- (most resurrectable)")
+        print("-" * 60)
+        for r in sorted(dead, key=lambda r: r["pulse"], reverse=True)[:3]:
+            print("%-30s pulse %d/100" % (r["name"][:30], r["pulse"]))
+            print("   evidence: %s" % ("; ".join(r["pulse_why"]) or "not much"))
+            print("   cause:    %s" % r["causes"][0][1])
+            if r["missing"]:
+                print("   to ship:  needs %s" % ", ".join(r["missing"]))
+        print()
 
     if args.json:
         with open(args.json, "w") as f:

@@ -89,6 +89,38 @@ Frontend runs on `http://localhost:3000`.
    - **Text**: describe a scene ("person on stage", "aerial view of city")
 5. Click any result to jump the video to that moment
 
+Each upload keeps an independent media file, so videos with the same display
+filename remain separately playable. Existing indexed uploads keep their URLs.
+
+### Offline regression tests
+
+With the backend dependencies and ffmpeg/ffprobe installed, run from `backend/`:
+
+```bash
+python -m unittest -v test_video_store test_video_uploads
+```
+
+The upload tests use real generated video clips, Chroma persistence and FastAPI
+routes. Only the Gemini HTTP response is replaced; no API key or model request is
+needed. They cover same-name uploads, failed retries, playback filenames, and
+compatibility with existing index rows. The store tests also check that long
+videos keep one embedding per frame across Chroma's write batches.
+
+To test playback in the browser, run these commands from `frontend/` with
+ffmpeg (libvpx) on your PATH.
+
+```bash
+npm ci --ignore-scripts
+npm install --no-save --ignore-scripts esbuild@0.25.12 playwright@1.58.2
+npx playwright install chromium
+node --test test/playback.test.mjs
+```
+
+If Chromium is already installed, set `CHROMIUM_PATH` to its executable and
+skip the browser install. The tests use two generated clips and simulated
+search results offline. They check the first hit in the video already on
+screen and a rapid switch to a hit in another video.
+
 ## API Endpoints
 
 | Method | Endpoint | Description |
@@ -109,3 +141,5 @@ Frontend runs on `http://localhost:3000`.
 ## Key Insight
 
 Gemini Embedding 2 embeds images and text into the same vector space natively. This means you can search for a visual moment using either another image or a text description, without any intermediate captioning or transcription step. The model understands what's in the frame directly.
+
+The server listens on loopback by default. SERVER_HOST controls the bind address and ALLOWED_ORIGINS lists trusted frontend origins. Video uploads are limited to 100 MiB and image queries to 10 MiB. Also set request limits at your proxy. Deleting a video removes its indexed frames and generated upload file.

@@ -1,17 +1,151 @@
 import json
 import os
+import re
+import unicodedata
 import uuid
 from typing import Any
 
 from langchain.tools import tool, ToolRuntime
 from langchain.messages import ToolMessage
-from langchain_openai import ChatOpenAI
 from langgraph.types import Command
+
+from src.llm import build_chat_model
 
 
 def _get_llm():
-    model_name = os.environ.get("OPENAI_MODEL", "gpt-4o")
-    return ChatOpenAI(model=model_name, temperature=0.3)
+    return build_chat_model(temperature=0.3)
+
+
+def _strip_code_fence(content: str) -> str:
+    """Remove a leading ```/```json fence and trailing ``` if present."""
+    content = content.strip()
+    if content.startswith("```"):
+        _, _, rest = content.partition("\n")
+        content = rest.rsplit("```", 1)[0]
+    return content.strip()
+
+
+def _items(data: dict, key: str) -> list:
+    """Return the objects in a list field of a parsed reply, skipping anything else."""
+    value = data.get(key)
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _label(item: dict, *keys: str) -> str:
+    """Return the first string value among `keys`, or "" when the reply has none."""
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def _edge_labels(edge_data: dict) -> tuple[str, str]:
+    """Read an edge's endpoint labels.
+
+    The prompts ask for `source_label` and `target_label`, but the graph state stores
+    edges with `source` and `target`, and a model may answer in that shape too.
+    """
+    return (
+        _label(edge_data, "source_label", "source"),
+        _label(edge_data, "target_label", "target"),
+    )
+
+
+def _weight(value: Any, default: int) -> int:
+    """Return an integer edge weight on the 1-3 scale the prompts describe.
+
+    Models sometimes answer with a string ("3") or an out-of-range number, and a
+    non-numeric value must not reach the graph renderer.
+    """
+    if isinstance(value, bool):
+        return default
+    try:
+        weight = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return min(3, max(1, weight))
+
+
+def _additional_edges(records, label_to_id, existing_edges, default_label, default_weight):
+    """Keep one stable edge per directed, labelled relationship."""
+    identities = {(edge["source"], edge["target"], _label(edge, "label") or default_label)
+                  for edge in existing_edges}
+    additions = []
+    for record in records:
+        source_label, target_label = _edge_labels(record)
+        source = label_to_id.get(source_label.lower())
+        target = label_to_id.get(target_label.lower())
+        label = _label(record, "label") or default_label
+        identity = (source, target, label)
+        if source and target and identity not in identities:
+            additions.append({
+                "id": str(uuid.uuid4())[:8], "source": source, "target": target,
+                "label": label, "weight": _weight(record.get("weight"), default_weight),
+            })
+            identities.add(identity)
+    return additions
+
+
+def _upload_name(path: str) -> str:
+    """Drop only the generated ``<timestamp>-`` prefix from an upload filename."""
+    return re.sub(r"^\d+-", "", os.path.basename(path))
+
+
+def _source_name(name: str, content: str, sources: dict[str, str]) -> str:
+    """Number a source whose name is already taken by different text."""
+    stem, ext = os.path.splitext(name)
+    candidate, n = name, 2
+    while sources.get(candidate, content) != content:
+        candidate = f"{stem} ({n}){ext}"
+        n += 1
+    return candidate
+
+
+# Scripts written without spaces between words, where a neighbouring character
+# does not make a label part of a longer word ("人工知能AI技術", "AI는").
+_UNSPACED_SCRIPTS = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER", "MYANMAR")
+
+
+def _continues_word(char: str) -> bool:
+    """Whether a character next to a label makes the label part of a longer word."""
+    if char == "_" or char.isdecimal() or unicodedata.category(char).startswith("M"):
+        return True
+    return char.isalnum() and not unicodedata.name(char, "").startswith(_UNSPACED_SCRIPTS)
+
+
+def _names(doc: dict, label: str) -> bool:
+    """Whether a document's text or original file name mentions the label as a whole term.
+
+    "AI" is not a mention inside "MAIN" or "éAIé", and "C" is not one inside "C++" or "C#".
+    """
+    label = unicodedata.normalize("NFC", label).strip()
+    if not label:
+        return False
+    original_name = re.sub(r" \(\d+\)(?=(\.[^.]*)?$)", "", doc["name"])
+    text = unicodedata.normalize("NFC", f"{original_name}\n{doc['content']}")
+    # The lookahead finds every occurrence, including ones that overlap a rejected one.
+    for match in re.finditer(f"(?=({re.escape(label)}))", text, re.IGNORECASE):
+        start, end = match.span(1)
+        if start and _continues_word(text[start - 1]):
+            continue
+        if end < len(text) and (text[end] in "+#" or _continues_word(text[end])):
+            continue
+        return True
+    return False
+
+
+def _effective_sources(node: dict, docs: list[dict]) -> tuple[list[dict], list[str]]:
+    """Documents to read for a node, and the source names the node and its children keep.
+
+    The names keep the node's recorded order, then add each further document that
+    mentions the node in upload order, once.
+    """
+    recorded = node.get("sourceDocuments", [])
+    source_docs = [d for d in docs if d["name"] in recorded or _names(d, node["label"])]
+    return source_docs, list(dict.fromkeys([*recorded, *(d["name"] for d in source_docs)]))
 
 
 @tool
@@ -27,18 +161,23 @@ def extract_knowledge(runtime: ToolRuntime[Any]) -> Command:
     upload_dir = os.path.join(tempfile.gettempdir(), "knowledge-explorer-uploads")
     all_content = ""
     doc_names = []
+    existing_docs = runtime.state.get("documents", [])
+    source_content = {d["name"]: d["content"] for d in existing_docs}
+    consumed_uploads = []
 
     if os.path.isdir(upload_dir):
         for fpath in sorted(glob.glob(os.path.join(upload_dir, "*"))):
             try:
-                with open(fpath, "r") as f:
+                with open(fpath, "r", encoding="utf-8") as f:
                     content = f.read()
-                name = os.path.basename(fpath).split("-", 1)[-1] if "-" in os.path.basename(fpath) else os.path.basename(fpath)
-                all_content += f"\n\n--- {name} ---\n{content}"
+                upload_name = _upload_name(fpath)
+                all_content += f"\n\n--- {upload_name} ---\n{content}"
+                name = _source_name(upload_name, content, source_content)
                 doc_names.append(name)
-                os.remove(fpath)
+                source_content[name] = content
+                consumed_uploads.append(fpath)
             except Exception as e:
-                print(f"[knowledge-explorer] Skipping unreadable file {fpath}: {e}")
+                print(f"[knowledge-explorer] Skipping unreadable file {fpath!a}: {e!a}")
                 continue
 
     if not all_content.strip():
@@ -47,7 +186,9 @@ def extract_knowledge(runtime: ToolRuntime[Any]) -> Command:
             if hasattr(msg, "content") and isinstance(msg.content, str) and len(msg.content) > 100:
                 if hasattr(msg, "type") and msg.type == "human":
                     all_content = msg.content
-                    doc_names = ["pasted content"]
+                    name = _source_name("pasted content", msg.content, source_content)
+                    doc_names = [name]
+                    source_content[name] = msg.content
                     break
 
     if not all_content.strip():
@@ -58,7 +199,7 @@ def extract_knowledge(runtime: ToolRuntime[Any]) -> Command:
             )]
         })
 
-    doc_names = [n for n in doc_names if n]
+    doc_names = list(dict.fromkeys(n for n in doc_names if n))
 
     existing_labels = {n["label"].lower() for n in existing_nodes}
 
@@ -144,12 +285,13 @@ RULES:
     response = llm.invoke(extraction_prompt)
     content = response.content.strip()
 
-    if content.startswith("```"):
-        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    content = _strip_code_fence(content)
 
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
         return Command(update={
             "messages": [ToolMessage(
                 content="Failed to parse extraction results. Try again.",
@@ -160,9 +302,9 @@ RULES:
     new_nodes = []
     label_to_id = {n["label"].lower(): n["id"] for n in existing_nodes}
 
-    for node_data in data.get("nodes", []):
-        label = node_data["label"]
-        if label.lower() in existing_labels:
+    for node_data in _items(data, "nodes"):
+        label = _label(node_data, "label")
+        if not label or label.lower() in existing_labels:
             continue
         node_id = str(uuid.uuid4())[:8]
         label_to_id[label.lower()] = node_id
@@ -176,38 +318,21 @@ RULES:
             "sourceDocuments": doc_names,
         })
 
-    new_edges = []
-    for edge_data in data.get("edges", []):
-        src_id = label_to_id.get(edge_data["source_label"].lower())
-        tgt_id = label_to_id.get(edge_data["target_label"].lower())
-        if src_id and tgt_id:
-            new_edges.append({
-                "id": str(uuid.uuid4())[:8],
-                "source": src_id,
-                "target": tgt_id,
-                "label": edge_data.get("label", "related_to"),
-                "weight": edge_data.get("weight", 1),
-            })
+    new_edges = _additional_edges(
+        _items(data, "edges"), label_to_id, existing_edges, "related_to", 1)
 
-    existing_docs = runtime.state.get("documents", [])
     existing_doc_names = {d["name"] for d in existing_docs}
     updated_docs = list(existing_docs)
     for name in doc_names:
         if name not in existing_doc_names:
-            section = ""
-            marker = f"--- {name} ---"
-            if marker in all_content:
-                start = all_content.index(marker) + len(marker)
-                next_marker = all_content.find("\n\n---", start)
-                section = all_content[start:next_marker].strip() if next_marker != -1 else all_content[start:].strip()
             updated_docs.append({
                 "id": str(uuid.uuid4())[:8],
                 "name": name,
-                "content": section,
+                "content": source_content[name],
                 "status": "extracted",
             })
 
-    return Command(update={
+    result = Command(update={
         "documents": updated_docs,
         "nodes": existing_nodes + new_nodes,
         "edges": existing_edges + new_edges,
@@ -217,6 +342,16 @@ RULES:
             tool_call_id=runtime.tool_call_id
         )]
     })
+
+    # Keep source files available for a retry if the model call, parsing, or
+    # graph construction fails. Only clean up files included in this result.
+    for fpath in consumed_uploads:
+        try:
+            os.remove(fpath)
+        except OSError as e:
+            print(f"[knowledge-explorer] Could not remove processed upload {fpath!a}: {e!a}")
+
+    return result
 
 
 @tool
@@ -235,7 +370,6 @@ def find_connections(runtime: ToolRuntime[Any]) -> Command:
             )]
         })
 
-    existing_pairs = {(e["source"], e["target"]) for e in existing_edges}
     node_descriptions = "\n".join(
         f"- {n['label']} ({n['type']}): {n['description']}" for n in nodes
     )
@@ -265,12 +399,13 @@ Focus on non-obvious connections. Prefer "contradicts", "extends", "causes" over
 
     response = llm.invoke(prompt)
     content = response.content.strip()
-    if content.startswith("```"):
-        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    content = _strip_code_fence(content)
 
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
         return Command(update={
             "messages": [ToolMessage(
                 content="Failed to parse connections.",
@@ -279,19 +414,8 @@ Focus on non-obvious connections. Prefer "contradicts", "extends", "causes" over
         })
 
     label_to_id = {n["label"].lower(): n["id"] for n in nodes}
-    new_edges = []
-    for edge_data in data.get("edges", []):
-        src_id = label_to_id.get(edge_data["source_label"].lower())
-        tgt_id = label_to_id.get(edge_data["target_label"].lower())
-        if src_id and tgt_id and (src_id, tgt_id) not in existing_pairs:
-            new_edges.append({
-                "id": str(uuid.uuid4())[:8],
-                "source": src_id,
-                "target": tgt_id,
-                "label": edge_data.get("label", "related_to"),
-                "weight": edge_data.get("weight", 1),
-            })
-            existing_pairs.add((src_id, tgt_id))
+    new_edges = _additional_edges(
+        _items(data, "edges"), label_to_id, existing_edges, "related_to", 1)
 
     return Command(update={
         "edges": existing_edges + new_edges,
@@ -320,7 +444,8 @@ def expand_node(node_id: str, runtime: ToolRuntime[Any]) -> Command:
             )]
         })
 
-    source_docs = [d for d in docs if d["name"] in target.get("sourceDocuments", [])]
+    # A document added before or after this node may cover it too.
+    source_docs, source_names = _effective_sources(target, docs)
     doc_context = "\n".join(f"[{d['name']}]: {d['content']}" for d in source_docs) if source_docs else "No source documents available."
 
     is_code_node = target['type'] in ("module", "class", "function", "variable")
@@ -391,12 +516,13 @@ Existing node labels: {json.dumps([n['label'] for n in nodes])}"""
 
     response = llm.invoke(prompt)
     content = response.content.strip()
-    if content.startswith("```"):
-        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    content = _strip_code_fence(content)
 
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
         return Command(update={
             "messages": [ToolMessage(
                 content="Failed to parse expansion results.",
@@ -410,37 +536,33 @@ Existing node labels: {json.dumps([n['label'] for n in nodes])}"""
     updated_nodes = []
     for n in nodes:
         if n["id"] == node_id:
-            updated_nodes.append({**n, "detail": data.get("detail", n.get("detail", ""))})
+            # The detail was written from every document in the prompt, so credit them all.
+            updated_nodes.append({
+                **n,
+                "detail": data.get("detail", n.get("detail", "")),
+                "sourceDocuments": source_names,
+            })
         else:
             updated_nodes.append(n)
 
     new_nodes = []
-    for sub in data.get("sub_nodes", []):
-        if sub["label"].lower() not in existing_labels:
+    for sub in _items(data, "sub_nodes"):
+        label = _label(sub, "label")
+        if label and label.lower() not in existing_labels:
             nid = str(uuid.uuid4())[:8]
-            label_to_id[sub["label"].lower()] = nid
-            existing_labels.add(sub["label"].lower())
+            label_to_id[label.lower()] = nid
+            existing_labels.add(label.lower())
             new_nodes.append({
                 "id": nid,
-                "label": sub["label"],
+                "label": label,
                 "type": sub.get("type", "concept"),
                 "description": sub.get("description", ""),
                 "detail": "",
-                "sourceDocuments": target.get("sourceDocuments", []),
+                "sourceDocuments": list(source_names),
             })
 
-    new_edges = []
-    for edge_data in data.get("sub_edges", []):
-        src_id = label_to_id.get(edge_data["source_label"].lower())
-        tgt_id = label_to_id.get(edge_data["target_label"].lower())
-        if src_id and tgt_id:
-            new_edges.append({
-                "id": str(uuid.uuid4())[:8],
-                "source": src_id,
-                "target": tgt_id,
-                "label": edge_data.get("label", "part_of"),
-                "weight": edge_data.get("weight", 2),
-            })
+    new_edges = _additional_edges(
+        _items(data, "sub_edges"), label_to_id, edges, "part_of", 2)
 
     return Command(update={
         "nodes": updated_nodes + new_nodes,

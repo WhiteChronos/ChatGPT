@@ -5,6 +5,7 @@ import { useForm } from "react-hook-form";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import { authClient } from "@/lib/auth-client";
+import { isEndBeforeStart, parseTravelDate, serializeTravelDate } from "@/lib/travel-dates";
 import {
   Card,
   CardContent,
@@ -717,7 +718,7 @@ export default function Plan() {
                                       >
                                         <CalendarIcon className="mr-2 h-4 w-4" />
                                         {field.value ? (
-                                          format(new Date(field.value), "PPP")
+                                          format(parseTravelDate(field.value), "PPP")
                                         ) : (
                                           <span>Pick start date</span>
                                         )}
@@ -731,14 +732,15 @@ export default function Plan() {
                                         mode="single"
                                         selected={
                                           field.value
-                                            ? new Date(field.value)
+                                            ? parseTravelDate(field.value)
                                             : undefined
                                         }
                                         onSelect={(date) => {
-                                          if (date) {
-                                            field.onChange(date.toISOString());
-                                          } else {
-                                            field.onChange("");
+                                          const start = date ? serializeTravelDate(date) : "";
+                                          field.onChange(start);
+                                          const end = form.getValues("travelDates.end");
+                                          if (isEndBeforeStart(start, end)) {
+                                            form.setValue("travelDates.end", "");
                                           }
                                         }}
                                         initialFocus
@@ -771,7 +773,7 @@ export default function Plan() {
                                       >
                                         <CalendarIcon className="mr-2 h-4 w-4" />
                                         {field.value ? (
-                                          format(new Date(field.value), "PPP")
+                                          format(parseTravelDate(field.value), "PPP")
                                         ) : (
                                           <span>Pick end date</span>
                                         )}
@@ -785,23 +787,22 @@ export default function Plan() {
                                         mode="single"
                                         selected={
                                           field.value
-                                            ? new Date(field.value)
+                                            ? parseTravelDate(field.value)
                                             : undefined
                                         }
                                         onSelect={(date) => {
                                           if (date) {
-                                            field.onChange(date.toISOString());
+                                            field.onChange(serializeTravelDate(date));
                                           } else {
                                             field.onChange("");
                                           }
                                         }}
-                                        disabled={(date) => {
-                                          const startDate =
-                                            form.getValues("travelDates.start");
-                                          return startDate
-                                            ? date < new Date(startDate)
-                                            : false;
-                                        }}
+                                        disabled={(date) =>
+                                          isEndBeforeStart(
+                                            form.getValues("travelDates.start"),
+                                            serializeTravelDate(date)
+                                          )
+                                        }
                                         initialFocus
                                       />
                                     </PopoverContent>

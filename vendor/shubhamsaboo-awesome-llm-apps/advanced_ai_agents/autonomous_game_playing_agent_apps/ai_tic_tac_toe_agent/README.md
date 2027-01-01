@@ -23,7 +23,7 @@ This example shows how to build an interactive Tic Tac Toe game where AI agents 
    ```bash
    # Clone the repository
    git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-   cd advanced_ai_agents/autonomous_game_playing_agent_apps/ai_tic_tac_toe_agent
+   cd awesome-llm-apps/advanced_ai_agents/autonomous_game_playing_agent_apps/ai_tic_tac_toe_agent
 
    # Install dependencies
    pip install -r requirements.txt
@@ -66,6 +66,19 @@ streamlit run app.py
 
 - Open [localhost:8501](http://localhost:8501) to view the game interface
 
+Changing a player's model sets it for the next game. The current game keeps the
+models it started with until you click **New Game**.
+
+### Offline tests
+
+After installing the requirements, run the tests from this directory without
+an API key:
+
+```shell
+pip install pytest
+python -m pytest
+```
+
 ## How It Works
 
 The game consists of three agents:
@@ -87,7 +100,7 @@ The game consists of three agents:
 The game supports various AI models:
 - GPT-4o (OpenAI)
 - GPT-o3-mini (OpenAI)
-- Gemini (Google)
+- Gemini Helium / Gemini 4 Neon (Google; override with `GEMINI_MODEL` / `GEMINI_PRO_MODEL`)
 - Llama 3 (Groq)
 - Claude (Anthropic)
 

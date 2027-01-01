@@ -32,14 +32,15 @@ User Query
 
 - Python 3.10+
 - Anthropic API Key
-- MCP servers (optional — the app works with or without them)
+- Node.js, for the GitHub and filesystem MCP servers (`npx`)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), for the fetch MCP server (`uvx`), used by the Security and Research agents
 
 ### Installation
 
 1. Clone this repository:
    ```bash
    git clone https://github.com/Shubhamsaboo/awesome-llm-apps.git
-   cd mcp_ai_agents/multi_mcp_agent_forge
+   cd awesome-llm-apps/mcp_ai_agents/multi_mcp_agent_router
    ```
 
 2. Install dependencies:
@@ -75,6 +76,13 @@ AGENTS["my_agent"] = Agent(
 )
 ```
 
+Tool discovery follows each server's paginated tool list. Tool names must be unique
+across all servers assigned to an agent; duplicate names fail during connection setup
+so a call cannot silently reach the wrong server. A repeated pagination cursor also
+fails setup, and opened connections are closed before the error is returned.
+
 ## Credits
 
-Inspired by [cadre-ai/Agent Forge](https://github.com/WeberG619/cadre-ai) — a production multi-agent framework for Claude Code with 17 specialized agents, persistent memory, and desktop automation.
+Inspired by cadre-ai/Agent Forge — a production multi-agent framework for Claude Code with 17 specialized agents, persistent memory, and desktop automation.
+
+Tool execution stops after 20 rounds. The bundled launch commands specify package versions. The GitHub process receives GITHUB_PERSONAL_ACCESS_TOKEN when configured. The other processes receive a small set of environment variables for launching tools. Run only on a trusted machine. This does not isolate access to files.

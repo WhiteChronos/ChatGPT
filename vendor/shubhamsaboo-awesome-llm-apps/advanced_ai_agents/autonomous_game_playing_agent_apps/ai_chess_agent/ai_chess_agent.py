@@ -1,7 +1,22 @@
+import os
 import chess
 import chess.svg
 import streamlit as st
 from autogen import ConversableAgent, register_function
+
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "").strip() or DEFAULT_OPENAI_MODEL
+
+
+def openai_config_entry(api_key):
+    """Build the AutoGen config_list entry for the selected OpenAI model."""
+    entry = {"model": OPENAI_MODEL, "api_key": api_key}
+    if OPENAI_MODEL.lower().startswith("gpt-6-luna"):
+        # GPT-6 Luna reasons by default, and Chat Completions only accepts its
+        # function calls with reasoning disabled. Other models (e.g. gpt-6.2-sol)
+        # reject "none", so the override is Luna-only.
+        entry["reasoning_effort"] = "none"
+    return entry
 
 if "openai_api_key" not in st.session_state:
     st.session_state.openai_api_key = None
@@ -42,11 +57,22 @@ if max_turns_input:
 
 st.title("Chess with AutoGen Agents")
 
+def reset_game():
+    st.session_state.board.reset()
+    st.session_state.made_move = False
+    st.session_state.move_history = []
+    st.session_state.board_svg = None
+    st.session_state.game_summary = None
+
+
 def available_moves() -> str:
     available_moves = [str(move) for move in st.session_state.board.legal_moves]
     return "Available moves are: " + ",".join(available_moves)
 
 def execute_move(move: str) -> str:
+    outcome = st.session_state.board.outcome()
+    if outcome is not None:
+        return f"Game is already over ({outcome.result()}). Start a new game to make another move."
     try:
         chess_move = chess.Move.from_uci(move)
         if chess_move not in st.session_state.board.legal_moves:
@@ -88,31 +114,30 @@ def execute_move(move: str) -> str:
     except ValueError:
         return f"Invalid move format: {move}. Please use UCI format (e.g., 'e2e4')."
 
+def check_game_over(msg):
+    return st.session_state.board.is_game_over()
+
 def check_made_move(msg):
     if st.session_state.made_move:
         st.session_state.made_move = False
         return True
     else:
-        return False
+        return check_game_over(msg)
 
 if st.session_state.openai_api_key:
     try:
         agent_white_config_list = [
-            {
-                "model": "gpt-4o-mini",
-                "api_key": st.session_state.openai_api_key,
-            },
+            openai_config_entry(st.session_state.openai_api_key),
         ]
 
         agent_black_config_list = [
-            {
-                "model": "gpt-4o-mini",
-                "api_key": st.session_state.openai_api_key,
-            },
+            openai_config_entry(st.session_state.openai_api_key),
         ]
 
         agent_white = ConversableAgent(
             name="Agent_White",  
+            is_termination_msg=check_game_over,
+            human_input_mode="NEVER",
             system_message="You are a professional chess player and you play as white. "
             "First call available_moves() first, to get list of legal available moves. "
             "Then call execute_move(move) to make a move.",
@@ -121,6 +146,8 @@ if st.session_state.openai_api_key:
 
         agent_black = ConversableAgent(
             name="Agent_Black",  
+            is_termination_msg=check_game_over,
+            human_input_mode="NEVER",
             system_message="You are a professional chess player and you play as black. "
             "First call available_moves() first, to get list of legal available moves. "
             "Then call execute_move(move) to make a move.",
@@ -189,10 +216,10 @@ if st.session_state.openai_api_key:
             ],
         )
 
-        st.info("""
+        st.info(f"""
 This chess game is played between two AG2 AI agents:
-- **Agent White**: A GPT-4o-mini powered chess player controlling white pieces
-- **Agent Black**: A GPT-4o-mini powered chess player controlling black pieces
+- **Agent White**: A `{OPENAI_MODEL}` powered chess player controlling white pieces
+- **Agent Black**: A `{OPENAI_MODEL}` powered chess player controlling black pieces
 
 The game is managed by a **Game Master** that:
 - Validates all moves
@@ -201,15 +228,12 @@ The game is managed by a **Game Master** that:
 - Provides legal move information
 """)
 
-        initial_board_svg = chess.svg.board(st.session_state.board, size=300)
+        initial_board_svg = chess.svg.board(chess.Board(), size=300)
         st.subheader("Initial Board")
         st.image(initial_board_svg)
 
-        if st.button("Start Game"):
-            st.session_state.board.reset()
-            st.session_state.made_move = False
-            st.session_state.move_history = []
-            st.session_state.board_svg = chess.svg.board(st.session_state.board, size=300)
+        if st.button("Start Game", on_click=reset_game):
+            st.session_state.board_svg = initial_board_svg
             st.info("The AI agents will now play against each other. Each agent will analyze the board, " 
                    "request legal moves from the Game Master (proxy agent), and make strategic decisions.")
             st.success("You can view the interaction between the agents in the terminal output, after the turns between agents end, you get view all the chess board moves displayed below!")
@@ -221,9 +245,12 @@ The game is managed by a **Game Master** that:
                 max_turns=st.session_state.max_turns,
                 summary_method="reflection_with_llm"
             )
-            st.markdown(chat_result.summary)
+            st.session_state.game_summary = chat_result.summary
 
-            # Display the move history (boards for each move)
+        if st.session_state.get("game_summary"):
+            st.markdown(st.session_state.game_summary)
+
+        if st.session_state.move_history:
             st.subheader("Move History")
             for i, move_svg in enumerate(st.session_state.move_history):
                 # Determine which agent made the move
@@ -235,11 +262,7 @@ The game is managed by a **Game Master** that:
                 st.write(f"Move {i + 1} by {move_by}")
                 st.image(move_svg)
 
-        if st.button("Reset Game"):
-            st.session_state.board.reset()
-            st.session_state.made_move = False
-            st.session_state.move_history = []
-            st.session_state.board_svg = None
+        if st.button("Reset Game", on_click=reset_game):
             st.write("Game reset! Click 'Start Game' to begin a new game.")
 
     except Exception as e:

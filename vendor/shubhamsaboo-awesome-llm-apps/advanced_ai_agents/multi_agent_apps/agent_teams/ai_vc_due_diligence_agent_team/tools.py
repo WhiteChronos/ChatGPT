@@ -5,12 +5,24 @@ Provides HTML report generation, financial charts, and infographic creation.
 
 import logging
 import io
+import os
 from pathlib import Path
 from datetime import datetime
 from google.adk.tools import ToolContext
 from google.genai import types, Client
 
 logger = logging.getLogger("DueDiligencePipeline")
+
+DEFAULT_GEMINI_FLASH_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_IMAGE_MODEL = "gemini-3-pro-image"
+
+
+def get_gemini_flash_model() -> str:
+    return (os.getenv("GEMINI_FLASH_MODEL") or "").strip() or DEFAULT_GEMINI_FLASH_MODEL
+
+
+def get_gemini_image_model() -> str:
+    return (os.getenv("GEMINI_IMAGE_MODEL") or "").strip() or DEFAULT_GEMINI_IMAGE_MODEL
 
 # Create outputs directory for generated files
 OUTPUTS_DIR = Path(__file__).parent / "outputs"
@@ -30,14 +42,15 @@ async def generate_financial_chart(
     Args:
         company_name: Name of the company being analyzed
         current_arr: Current ARR in millions (e.g., 1.2 for $1.2M)
-        bear_rates: Comma-separated YoY growth rates for bear case
-        base_rates: Comma-separated YoY growth rates for base case
-        bull_rates: Comma-separated YoY growth rates for bull case
+        bear_rates: Five comma-separated annual growth multipliers for bear case
+        base_rates: Five comma-separated annual growth multipliers for base case
+        bull_rates: Five comma-separated annual growth multipliers for bull case
         tool_context: ADK tool context for artifact saving
 
     Returns:
         dict with status and artifact info
     """
+    fig = None
     try:
         import matplotlib.pyplot as plt
         import matplotlib
@@ -47,9 +60,12 @@ async def generate_financial_chart(
         bear = [float(x.strip()) for x in bear_rates.split(",")]
         base = [float(x.strip()) for x in base_rates.split(",")]
         bull = [float(x.strip()) for x in bull_rates.split(",")]
-        
+        if any(len(rates) != 5 for rates in (bear, base, bull)):
+            raise ValueError("Provide exactly five annual growth multipliers for each scenario.")
+
         # Calculate projections
-        years = list(range(2025, 2025 + len(base) + 1))
+        current_year = datetime.now().year
+        years = list(range(current_year, current_year + len(base) + 1))
         
         def project_arr(start, rates):
             arr = [start]
@@ -87,7 +103,8 @@ async def generate_financial_chart(
         plt.savefig(buffer, format='png', dpi=150, bbox_inches='tight', facecolor='white')
         buffer.seek(0)
         image_bytes = buffer.read()
-        plt.close()
+        plt.close(fig)
+        fig = None
         
         # Save as ADK artifact (MUST await)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -116,6 +133,9 @@ async def generate_financial_chart(
     except Exception as e:
         logger.error(f"Error generating chart: {e}")
         return {"status": "error", "message": str(e)}
+    finally:
+        if fig is not None:
+            plt.close(fig)
 
 
 async def generate_html_report(
@@ -157,10 +177,11 @@ SECTIONS TO INCLUDE:
 
 Generate complete, valid HTML with embedded CSS."""
 
+    client = None
     try:
         client = Client()
         response = await client.aio.models.generate_content(
-            model="gemini-3-flash-preview",
+            model=get_gemini_flash_model(),
             contents=prompt,
         )
 
@@ -201,6 +222,10 @@ Generate complete, valid HTML with embedded CSS."""
     except Exception as e:
         logger.error(f"Error generating HTML report: {e}")
         return {"status": "error", "message": str(e)}
+    finally:
+        if client is not None:
+            await client.aio.aclose()
+            client.close()
 
 
 async def generate_infographic(
@@ -233,10 +258,11 @@ Include:
 
 Make it look like a Goldman Sachs one-pager. Professional, data-rich."""
 
+    client = None
     try:
         client = Client()
         response = await client.aio.models.generate_content(
-            model="gemini-3-pro-image-preview",
+            model=get_gemini_image_model(),
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_modalities=["TEXT", "IMAGE"]
@@ -278,3 +304,7 @@ Make it look like a Goldman Sachs one-pager. Professional, data-rich."""
     except Exception as e:
         logger.error(f"Error generating infographic: {e}")
         return {"status": "error", "message": str(e)}
+    finally:
+        if client is not None:
+            await client.aio.aclose()
+            client.close()

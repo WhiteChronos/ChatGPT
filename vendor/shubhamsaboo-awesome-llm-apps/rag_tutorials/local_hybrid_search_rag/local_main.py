@@ -1,9 +1,10 @@
 import os
+from upload_cache import process_uploaded_document
 import logging
 import streamlit as st
 from raglite import RAGLiteConfig, insert_document, hybrid_search, retrieve_chunks, rerank_chunks, rag
 from rerankers import Reranker
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from pathlib import Path
 import time
 import warnings
@@ -11,6 +12,8 @@ import warnings
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 warnings.filterwarnings("ignore", message=".*torch.classes.*")
+
+MAX_CONTEXTS = 5
 
 RAG_SYSTEM_PROMPT = """
 You are a friendly and knowledgeable assistant that provides complete and insightful answers.
@@ -70,7 +73,7 @@ def process_document(file_path: str) -> bool:
         logger.error(f"Error processing document: {str(e)}")
         return False
 
-def perform_search(query: str) -> List[dict]:
+def perform_search(query: str) -> Optional[List[Any]]:
     """Conducts a hybrid search and returns reranked results.
 
     This function performs a hybrid search using the provided query and
@@ -81,17 +84,19 @@ def perform_search(query: str) -> List[dict]:
         query (str): The search query string.
 
     Returns:
-        List[dict]: A list of dictionaries containing reranked search results.
-        Returns an empty list if no results are found or if an error occurs."""
+        Reranked chunks, an empty list for no matches, or None if the search failed."""
     try:
-        chunk_ids, scores = hybrid_search(query, num_results=10, config=st.session_state.my_config)
+        # Match RAGLite 0.2.1's four candidates per context when reranking.
+        chunk_ids, _ = hybrid_search(
+            query, num_results=4 * MAX_CONTEXTS, config=st.session_state.my_config
+        )
         if not chunk_ids:
             return []
         chunks = retrieve_chunks(chunk_ids, config=st.session_state.my_config)
         return rerank_chunks(query, chunks, config=st.session_state.my_config)
     except Exception as e:
         logger.error(f"Search error: {str(e)}")
-        return []
+        return None
 
 def handle_fallback(query: str) -> str:
     try:
@@ -101,10 +106,9 @@ def handle_fallback(query: str) -> str:
         response_stream = rag(
             prompt=query,
             system_prompt=system_prompt,
-            search=None,
+            search=[],
+            context_neighbors=None,
             messages=[],
-            max_tokens=1024,
-            temperature=0.7,
             config=st.session_state.my_config
         )
         
@@ -165,7 +169,9 @@ def main():
                 }
                 
                 st.session_state.my_config = initialize_config(settings)
-                st.success("Configuration saved successfully!")
+                st.session_state.chat_history = []
+                st.session_state.documents_loaded = False
+                st.success("Configuration saved. Conversation reset for this configuration.")
                 
             except Exception as e:
                 st.error(f"Configuration error: {str(e)}")
@@ -184,16 +190,13 @@ def main():
             success = False
             for uploaded_file in uploaded_files:
                 with st.spinner(f"Processing {uploaded_file.name}..."):
-                    temp_path = f"temp_{uploaded_file.name}"
-                    with open(temp_path, "wb") as f:
-                        f.write(uploaded_file.getvalue())
-                    
-                    if process_document(temp_path):
+                    if process_uploaded_document(
+                        uploaded_file, st.session_state.my_config, st.session_state, process_document
+                    ):
                         st.success(f"Successfully processed: {uploaded_file.name}")
                         success = True
                     else:
                         st.error(f"Failed to process: {uploaded_file.name}")
-                    os.remove(temp_path)
             
             if success:
                 st.session_state.documents_loaded = True
@@ -211,7 +214,10 @@ def main():
                 message_placeholder = st.empty()
                 try:
                     reranked_chunks = perform_search(query=user_input)
-                    if not reranked_chunks or len(reranked_chunks) == 0:
+                    if reranked_chunks is None:
+                        st.error("Could not search your documents. Please try again.")
+                        return
+                    if not reranked_chunks:
                         logger.info("No relevant documents found. Falling back to local LLM.")
                         with st.spinner("Using general knowledge to answer..."):
                             full_response = handle_fallback(user_input)
@@ -229,9 +235,9 @@ def main():
                         response_stream = rag(
                             prompt=user_input,
                             system_prompt=RAG_SYSTEM_PROMPT,
-                            search=hybrid_search,
+                            search=reranked_chunks,
                             messages=formatted_messages,
-                            max_contexts=5,
+                            max_contexts=MAX_CONTEXTS,
                             config=st.session_state.my_config
                         )
                         

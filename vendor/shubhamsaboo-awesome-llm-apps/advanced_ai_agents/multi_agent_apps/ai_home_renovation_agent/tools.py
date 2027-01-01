@@ -11,6 +11,17 @@ load_dotenv()
 # Configure logging
 logger = logging.getLogger(__name__)
 
+DEFAULT_GEMINI_PRO_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_GEMINI_IMAGE_MODEL = "gemini-3-pro-image"
+
+
+def get_gemini_pro_model() -> str:
+    return (os.getenv("GEMINI_PRO_MODEL") or "").strip() or DEFAULT_GEMINI_PRO_MODEL
+
+
+def get_gemini_image_model() -> str:
+    return (os.getenv("GEMINI_IMAGE_MODEL") or "").strip() or DEFAULT_GEMINI_IMAGE_MODEL
+
 # ============================================================================
 # Helper Functions for Asset Version Management
 # ============================================================================
@@ -132,6 +143,7 @@ async def generate_renovation_rendering(tool_context: ToolContext, inputs: Gener
         raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY environment variable not set.")
 
     logger.info("Starting renovation rendering generation")
+    client = None
     try:
         client = genai.Client()
         
@@ -211,14 +223,14 @@ async def generate_renovation_rendering(tool_context: ToolContext, inputs: Gener
             base_rewrite_prompt += "\n\n**Reference Image Layout:** The reference image shows the EXACT layout that must be preserved. Match the camera angle, room structure, window/door positions, and furniture/appliance placement EXACTLY. Only change the surface finishes and colors. Analyze the lighting in the reference image and replicate it."
         
         # Get enhanced prompt
-        rewritten_prompt_response = client.models.generate_content(
-            model="gemini-3-pro-preview", 
+        rewritten_prompt_response = await client.aio.models.generate_content(
+            model=get_gemini_pro_model(),
             contents=base_rewrite_prompt
         )
         rewritten_prompt = rewritten_prompt_response.text
         logger.info(f"Enhanced prompt: {rewritten_prompt}")
 
-        model = "gemini-3-pro-image-preview"
+        model = get_gemini_image_model()
         
         # Build content parts
         content_parts = [types.Part.from_text(text=rewritten_prompt)]
@@ -244,20 +256,20 @@ async def generate_renovation_rendering(tool_context: ToolContext, inputs: Gener
         logger.info(f"Generating rendering with artifact filename: {artifact_filename} (version {version})")
 
         # Generate the image
-        for chunk in client.models.generate_content_stream(
+        async for chunk in await client.aio.models.generate_content_stream(
             model=model,
             contents=contents,
             config=generate_content_config,
         ):
-            if (
-                chunk.candidates is None
-                or chunk.candidates[0].content is None
-                or chunk.candidates[0].content.parts is None
-            ):
+            if not chunk.candidates or not chunk.candidates[0].content:
                 continue
-            
-            if chunk.candidates[0].content.parts[0].inline_data and chunk.candidates[0].content.parts[0].inline_data.data:
-                inline_data = chunk.candidates[0].content.parts[0].inline_data
+            # Text and thought previews can precede the actual image, either
+            # in this chunk or in earlier chunks of the stream.
+            inline_data = next((
+                part.inline_data for part in (chunk.candidates[0].content.parts or [])
+                if not part.thought and part.inline_data and part.inline_data.data
+            ), None)
+            if inline_data is not None:
                 
                 # Create a Part object from the inline data
                 # The inline_data already contains the mime_type from the API response
@@ -296,6 +308,10 @@ async def generate_renovation_rendering(tool_context: ToolContext, inputs: Gener
     except Exception as e:
         logger.error(f"Error in generate_renovation_rendering: {e}")
         return f"An error occurred while generating the rendering: {e}"
+    finally:
+        if client is not None:
+            await client.aio.aclose()
+            client.close()
 
 
 # ============================================================================
@@ -314,6 +330,7 @@ async def edit_renovation_rendering(tool_context: ToolContext, inputs: EditRenov
 
     logger.info("Starting renovation rendering edit")
 
+    client = None
     try:
         client = genai.Client()
         
@@ -393,7 +410,7 @@ async def edit_renovation_rendering(tool_context: ToolContext, inputs: EditRenov
                 if reference_image_part:
                     logger.info(f"Using reference image for editing: {ref_filename}")
 
-        model = "gemini-3-pro-image-preview"
+        model = get_gemini_image_model()
 
         # Build content parts
         content_parts = [loaded_image_part, types.Part.from_text(text=inputs.prompt)]
@@ -431,20 +448,20 @@ async def edit_renovation_rendering(tool_context: ToolContext, inputs: EditRenov
         logger.info(f"Editing rendering with artifact filename: {edited_artifact_filename} (version {version})")
 
         # Edit the image
-        for chunk in client.models.generate_content_stream(
+        async for chunk in await client.aio.models.generate_content_stream(
             model=model,
             contents=contents,
             config=generate_content_config,
         ):
-            if (
-                chunk.candidates is None
-                or chunk.candidates[0].content is None
-                or chunk.candidates[0].content.parts is None
-            ):
+            if not chunk.candidates or not chunk.candidates[0].content:
                 continue
-            
-            if chunk.candidates[0].content.parts[0].inline_data and chunk.candidates[0].content.parts[0].inline_data.data:
-                inline_data = chunk.candidates[0].content.parts[0].inline_data
+            # Text and thought previews can precede the actual image, either
+            # in this chunk or in earlier chunks of the stream.
+            inline_data = next((
+                part.inline_data for part in (chunk.candidates[0].content.parts or [])
+                if not part.thought and part.inline_data and part.inline_data.data
+            ), None)
+            if inline_data is not None:
                 
                 # Create a Part object from the inline data
                 # The inline_data already contains the mime_type from the API response
@@ -483,6 +500,10 @@ async def edit_renovation_rendering(tool_context: ToolContext, inputs: EditRenov
     except Exception as e:
         logger.error(f"Error in edit_renovation_rendering: {e}")
         return f"An error occurred while editing the rendering: {e}"
+    finally:
+        if client is not None:
+            await client.aio.aclose()
+            client.close()
 
 
 # ============================================================================
