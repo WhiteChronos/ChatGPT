@@ -127,6 +127,19 @@ function runTests() {
     assert.strictEqual(postHook.script, 'scripts/hooks/observe-runner.js');
   })) passed++; else failed++;
 
+  if (test('pre:observe hook timeout leaves startup margin over the runner timeout', () => {
+    // Node startup plus the plugin bootstrap can take several seconds on a busy
+    // Windows machine (#4254). The hook is async, so a larger limit never blocks.
+    const hookGroups = readHooksConfig(hooksJsonPath).hooks;
+    const hook = Object.values(hookGroups).flat().find(candidate => candidate.id === 'pre:observe:continuous-learning');
+    const { async: isAsync, timeout } = hook.hooks[0];
+    assert.strictEqual(isAsync, true, 'pre:observe must stay async so its timeout never blocks a tool call');
+    assert.ok(
+      timeout * 1000 >= observeRunner.DEFAULT_TIMEOUT_MS + 10000,
+      `pre:observe timeout ${timeout}s must exceed the ${observeRunner.DEFAULT_TIMEOUT_MS}ms runner timeout by at least 10s`
+    );
+  })) passed++; else failed++;
+
   if (test('run-with-flags passes hookId to direct run exports', () => {
     withTempPluginRoot(tempRoot => {
       const scriptPath = path.join(tempRoot, 'scripts', 'hooks', 'capture-hook-id.js');
@@ -186,6 +199,44 @@ function runTests() {
         assert.ok(output.stderr.includes('shell runtime unavailable'));
       });
     });
+  })) passed++; else failed++;
+
+  if (test('shell probe of a hung candidate is bounded and falls through to a working shell', () => {
+    // Regression for #4585: the spawnSync probe had no timeout, so on Windows a
+    // hung `bash.exe -c :` kept findShellBinary() waiting for days. With the
+    // probe timeout, the wedged candidate errors out and the loop moves on
+    // within ~SHELL_PROBE_TIMEOUT_MS per candidate.
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-hung-shell-probe-'));
+    const hangPath = path.join(tempRoot, 'hang.cjs');
+    fs.writeFileSync(
+      hangPath,
+      '// Block inside the candidate process so the timeout leaves no child behind.\n' +
+        'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n',
+      'utf8'
+    );
+    try {
+      const start = Date.now();
+      const shell = withEnv(
+        { BASH: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(hangPath)}` },
+        () => observeRunner.findShellBinary()
+      );
+      const elapsed = Date.now() - start;
+
+      assert.ok(shell, 'findShellBinary must fall through to a working shell after the hung candidate');
+      assert.notStrictEqual(shell, hangPath, 'findShellBinary must not return the wedged candidate');
+      assert.ok(
+        elapsed >= observeRunner.SHELL_PROBE_TIMEOUT_MS - 500,
+        `findShellBinary returned after only ${elapsed}ms; the hung candidate must be waited out (~${observeRunner.SHELL_PROBE_TIMEOUT_MS}ms)`
+      );
+      assert.ok(
+        elapsed < 10000,
+        `findShellBinary took ${elapsed}ms; the hung candidate must time out promptly`
+      );
+      const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
+      assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
+    } finally {
+      fs.rmSync(tempRoot, { force: true, recursive: true });
+    }
   })) passed++; else failed++;
 
   console.log(`\nPassed: ${passed}`);

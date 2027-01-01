@@ -24,8 +24,11 @@ class TestProviderType:
         assert ProviderType.CLAUDE.value == "claude"
         assert ProviderType.OPENAI.value == "openai"
         assert ProviderType.OLLAMA.value == "ollama"
+        assert ProviderType.ANUBIS_ROUTER.value == "anubis_router"
         assert ProviderType.ASTRAFLOW.value == "astraflow"
         assert ProviderType.ASTRAFLOW_CN.value == "astraflow_cn"
+        assert ProviderType.MINIMAX.value == "minimax"
+        assert ProviderType.AIAPI_NETWORK.value == "aiapi_network"
 
 
 class TestMessage:
@@ -35,6 +38,7 @@ class TestMessage:
         assert msg.content == "Hello"
         assert msg.name is None
         assert msg.tool_call_id is None
+        assert msg.metadata == {}
 
     def test_message_to_dict(self):
         msg = Message(role=Role.USER, content="Hello", name="test")

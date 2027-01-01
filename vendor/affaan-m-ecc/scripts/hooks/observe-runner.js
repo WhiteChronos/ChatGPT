@@ -4,9 +4,15 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { resolveWindowsBashCandidates } = require('../lib/windows-bash');
 
 const OBSERVE_RELATIVE_PATH = path.join('skills', 'continuous-learning-v2', 'hooks', 'observe.sh');
 const DEFAULT_TIMEOUT_MS = 9000;
+// Same probe timeout as plugin-hook-bootstrap.js: findShellBinary() waits on
+// each probe synchronously, so a hung candidate (e.g. a Windows bash.exe that
+// never returns) would otherwise hold the hook for as long as the hung shell
+// keeps running and the working candidates behind it would never be tried.
+const SHELL_PROBE_TIMEOUT_MS = 2000;
 
 function getPluginRoot(options = {}) {
   if (options.pluginRoot && String(options.pluginRoot).trim()) {
@@ -51,7 +57,9 @@ function findShellBinary() {
   }
 
   if (process.platform === 'win32') {
-    candidates.push('bash.exe', 'bash', 'sh');
+    // Absolute paths, skipping WSL launchers: WSL cannot open the /c/... path
+    // toShellPath() hands the shell, so observe.sh would fail on every call.
+    candidates.push(...resolveWindowsBashCandidates(['bash.exe', 'bash', 'sh']));
   } else {
     candidates.push('bash', 'sh');
   }
@@ -59,7 +67,8 @@ function findShellBinary() {
   for (const candidate of candidates) {
     const probe = spawnSync(candidate, ['-c', ':'], {
       stdio: 'ignore',
-      windowsHide: true
+      windowsHide: true,
+      timeout: SHELL_PROBE_TIMEOUT_MS
     });
     // Require the probe to actually succeed, not just spawn: Windows'
     // System32\bash.exe (WSL launcher) spawns even with no distro installed but
@@ -191,7 +200,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  DEFAULT_TIMEOUT_MS,
   OBSERVE_RELATIVE_PATH,
+  SHELL_PROBE_TIMEOUT_MS,
   findShellBinary,
   getPhaseFromHookId,
   run,

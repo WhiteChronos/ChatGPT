@@ -137,6 +137,7 @@ function runTests() {
         {
           tool: 'Edit',
           sync: [
+            'post:hookify-runtime',
             'post:edit:design-quality-check',
             'post:edit:accumulator',
             'post:edit:console-warn',
@@ -145,32 +146,32 @@ function runTests() {
             'post:ecc-metrics-bridge',
             'post:ecc-context-monitor'
           ],
-          async: ['post:quality-gate', 'post:observe:continuous-learning']
+          async: ['post:quality-gate', 'post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'Write',
-          sync: ['post:edit:design-quality-check', 'post:edit:accumulator', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:quality-gate', 'post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:edit:design-quality-check', 'post:edit:accumulator', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:quality-gate', 'post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'Bash',
-          sync: ['post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:bash:dispatcher', 'post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:bash:dispatcher', 'post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'PowerShell',
-          sync: ['post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'powershell',
-          sync: ['post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:governance-capture', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:observe:continuous-learning', 'post:capsule-recorder']
         },
         {
           tool: 'Read',
-          sync: ['post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
-          async: ['post:observe:continuous-learning']
+          sync: ['post:hookify-runtime', 'post:session-activity-tracker', 'post:ecc-metrics-bridge', 'post:ecc-context-monitor'],
+          async: ['post:observe:continuous-learning', 'post:capsule-recorder']
         }
       ];
 
@@ -206,6 +207,7 @@ function runTests() {
       }
       const ids = results.flatMap(result => previewedIds(result.stderr));
       assert.deepStrictEqual(ids, [
+        'post:hookify-runtime',
         'post:edit:design-quality-check',
         'post:edit:accumulator',
         'post:edit:console-warn',
@@ -214,7 +216,8 @@ function runTests() {
         'post:ecc-metrics-bridge',
         'post:ecc-context-monitor',
         'post:quality-gate',
-        'post:observe:continuous-learning'
+        'post:observe:continuous-learning',
+        'post:capsule-recorder'
       ]);
     })
   )
@@ -342,14 +345,14 @@ function runTests() {
         ECC_HOOK_PROFILE: 'minimal'
       });
       assert.strictEqual(minimalSync.status, 0, minimalSync.stderr);
-      assert.deepStrictEqual(previewedIds(minimalSync.stderr), ['post:ecc-metrics-bridge']);
+      assert.deepStrictEqual(previewedIds(minimalSync.stderr), ['post:hookify-runtime', 'post:ecc-metrics-bridge']);
 
       const minimalAsync = runDispatcher('async', 'Bash', {
         ECC_DRY_RUN: '1',
         ECC_HOOK_PROFILE: 'minimal'
       });
       assert.strictEqual(minimalAsync.status, 0, minimalAsync.stderr);
-      assert.deepStrictEqual(previewedIds(minimalAsync.stderr), ['post:bash:dispatcher'], 'bash dispatcher phase must stay reachable in minimal profile like main; its sub-hooks gate themselves');
+      assert.deepStrictEqual(previewedIds(minimalAsync.stderr), ['post:bash:dispatcher', 'post:capsule-recorder'], 'bash dispatcher phase must stay reachable in minimal profile like main; its sub-hooks gate themselves');
 
       const disabled = runDispatcher('sync', 'Edit', {
         ECC_DRY_RUN: '1',
@@ -601,6 +604,41 @@ function runTests() {
   else failed++;
 
   if (
+    test('an empty block reason remains blocking when sibling output fails', () => {
+      const { runHooks } = require(dispatcherPath);
+      const raw = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read' });
+      const result = runHooks(raw, [
+        {
+          id: 'post:test:block',
+          matcher: '*',
+          profiles: 'standard,strict',
+          run: () => ({ stdout: JSON.stringify({ decision: 'block', reason: '' }) })
+        },
+        {
+          id: 'post:test:context',
+          matcher: '*',
+          profiles: 'standard,strict',
+          run: () => ({ additionalContext: 'Keep this context.' })
+        },
+        {
+          id: 'post:test:failure',
+          matcher: '*',
+          profiles: 'standard,strict',
+          run: () => ({ exitCode: 7 })
+        }
+      ], { toolName: 'Read', env: { ECC_HOOK_PROFILE: 'standard' } });
+
+      const output = JSON.parse(result.stdout);
+      assert.strictEqual(output.decision, 'block');
+      assert.strictEqual(output.reason, '');
+      assert.strictEqual(output.hookSpecificOutput.additionalContext, 'Keep this context.');
+      assert.strictEqual(result.exitCode, 0);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('requiring the dispatcher module never dispatches; hooks.json calls cli()', () => {
       const raw = JSON.stringify({
         hook_event_name: 'PostToolUse',
@@ -623,6 +661,40 @@ function runTests() {
         entries.every(entry => entry.hooks[0].command.includes('require(s).cli()')),
         'hooks.json must invoke the explicit cli() entrypoint'
       );
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('console.log and design warnings reach Claude as one PostToolUse additionalContext', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-posttooluse-context-'));
+      try {
+        const filePath = path.join(dir, 'Hero.tsx');
+        fs.writeFileSync(filePath, 'export const Hero = () => { console.log(1); return <div>Get Started</div>; };\n');
+        const result = spawnSync(process.execPath, [dispatcherPath, 'sync'], {
+          cwd: repoRoot,
+          input: JSON.stringify({
+            hook_event_name: 'PostToolUse',
+            tool_name: 'Edit',
+            tool_input: { file_path: filePath },
+            tool_response: {}
+          }),
+          encoding: 'utf8',
+          env: { ...process.env, CLAUDE_PLUGIN_ROOT: repoRoot, ECC_PLUGIN_ROOT: repoRoot, ECC_HOOK_PROFILE: 'standard' },
+          timeout: 10000
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        // Claude never sees stderr from a hook that exits 0.
+        assert.ok(!result.stderr.includes('console.log found'), result.stderr);
+        assert.ok(!result.stderr.includes('DESIGN CHECK'), result.stderr);
+        const output = JSON.parse(result.stdout).hookSpecificOutput;
+        assert.strictEqual(output.hookEventName, 'PostToolUse');
+        assert.ok(output.additionalContext.includes(`console.log found in ${filePath}`), output.additionalContext);
+        assert.ok(output.additionalContext.includes('DESIGN CHECK'), output.additionalContext);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     })
   )
     passed++;

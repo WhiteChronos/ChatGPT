@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 import sys
-from enum import Enum
+from enum import StrEnum
 
 
-class Color(str, Enum):
+class Color(StrEnum):
     RESET = "\033[0m"
     BOLD = "\033[1m"
     GREEN = "\033[92m"
@@ -18,10 +18,10 @@ class Color(str, Enum):
 
 def print_banner() -> None:
     banner = f"""{Color.CYAN}
-╔═══════════════════════════════════════════╗
-║   LLM Provider Selector                   ║
-║   Provider-agnostic AI interactions       ║
-╚═══════════════════════════════════════════╝{Color.RESET}"""
++-------------------------------------------+
+|   LLM Provider Selector                   |
+|   Provider-agnostic AI interactions       |
++-------------------------------------------+{Color.RESET}"""
     print(banner)
 
 
@@ -98,12 +98,12 @@ def save_config(provider: str, model: str, persist: bool = False) -> None:
     with open(env_file, "w") as f:
         f.write(config)
 
-    print(f"\n{Color.GREEN}✓{Color.RESET} Config saved to {Color.CYAN}{env_file}{Color.RESET}")
+    print(f"\n{Color.GREEN}OK{Color.RESET} Config saved to {Color.CYAN}{env_file}{Color.RESET}")
 
     if persist:
         os.environ["LLM_PROVIDER"] = provider
         os.environ["LLM_MODEL"] = model
-        print(f"{Color.GREEN}✓{Color.RESET} Config loaded to current session")
+        print(f"{Color.GREEN}OK{Color.RESET} Config loaded to current session")
 
 
 def interactive_select(
@@ -116,16 +116,24 @@ def interactive_select(
     if providers is None:
         providers = [
             ("claude", "Anthropic Claude ( Sonnet, Opus, Haiku)"),
+            ("minimax", "MiniMax (M3.1 Flash, M3, M4)"),
             ("openai", "OpenAI GPT (4o, 4o-mini, 3.5-turbo)"),
             ("ollama", "Local Ollama models"),
+            ("anubis_router", "Anubis Router (Claude, GPT, Gemini and DeepSeek with one key)"),
+            ("aiapi_network", "AI API (aiapi.network), hosted third-party gateway"),
         ]
 
     if models_per_provider is None:
         models_per_provider = {
             "claude": [
-                ("claude-opus-4-8", "Claude Opus 4.8 - Most capable"),
-                ("claude-sonnet-4-6", "Claude Sonnet 4.6 - Balanced"),
-                ("claude-haiku-4-5", "Claude Haiku 4.5 - Fast"),
+                ("claude-opus-5-5", "Claude Opus 5.5 - Most capable"),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5 - Balanced"),
+                ("claude-haiku-5-5", "Claude Haiku 5.5 - Fast"),
+            ],
+            "minimax": [
+                ("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash - Fast reasoning model"),
+                ("MiniMax-M3", "MiniMax M3 - Flexible reasoning model"),
+                ("MiniMax-M4", "MiniMax M4 - Adaptive reasoning model"),
             ],
             "openai": [
                 ("gpt-4o", "GPT-4o - Most capable"),
@@ -137,6 +145,17 @@ def interactive_select(
                 ("llama3.2", "Llama 3.2 - General purpose"),
                 ("mistral", "Mistral - Fast & efficient"),
                 ("codellama", "CodeLlama - Code specialized"),
+            ],
+            "anubis_router": [
+                ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5 - Anthropic"),
+                ("openai/gpt-6.1-sol", "GPT-6.1 Sol - OpenAI"),
+                ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen - Google"),
+                ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash - DeepSeek"),
+            ],
+            "aiapi_network": [
+                ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+                ("glm-5.3-flash", "GLM 5.3 Flash"),
+                ("gpt-6.1-terra", "GPT-6.1 Terra"),
             ],
         }
 

@@ -789,6 +789,28 @@ function runTests() {
     assert.ok(Array.isArray(files));
   })) passed++; else failed++;
 
+  if (test('getGitModifiedFiles returns file names as written', () => {
+    const { execFileSync } = require('child_process');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-modified-names-'));
+    // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+    // Windows file names cannot contain '"'.
+    const names = process.platform === 'win32' ? [' lead.ts', 'café.ts', 'plain.ts'] : [' lead.ts', 'café.ts', 'plain.ts', 'say "hi".ts'];
+    // Without GIT_* variables, so a run from inside a Git hook stays in the fixture.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+    try {
+      const git = args => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
+      git(['init', '-q']);
+      for (const name of names) fs.writeFileSync(path.join(repo, name), 'export const a = 1;\n');
+      git(['add', '-A']);
+      git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed']);
+      for (const name of names) fs.writeFileSync(path.join(repo, name), 'export const a = 2;\n');
+
+      assert.deepStrictEqual(utils.getGitModifiedFiles(['\\.ts$'], { cwd: repo, env }), names);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('getGitModifiedFiles skips non-string patterns', () => {
     const files = utils.getGitModifiedFiles([null, undefined, 42, '', '\\.js$']);
     assert.ok(Array.isArray(files));
@@ -1271,7 +1293,9 @@ function runTests() {
     `;
     const result = execFileSync('node', ['-e', harness], {
       ...stdinOpts,
-      timeout: 2000
+      // Budget for starting the outer Node process on a loaded Windows host.
+      // The writer/child deadline above still bounds the actual drain to 1.5s.
+      timeout: 15000
     });
     assert.deepStrictEqual(JSON.parse(result), {});
   })) passed++; else failed++;
@@ -1413,9 +1437,9 @@ function runTests() {
     assert.strictEqual(result.success, true);
   })) passed++; else failed++;
 
-  if (test('runCommand allows metacharacters inside single quotes', () => {
+  if (test('runCommand applies shell-specific single-quote handling', () => {
     const result = utils.runCommand("node -e 'process.exit(0);'");
-    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.success, process.platform !== 'win32');
   })) passed++; else failed++;
 
   if (test('runCommand blocks unquoted metacharacters alongside quoted ones', () => {
@@ -1461,6 +1485,51 @@ function runTests() {
     const result = utils.runCommand(secret);
     assert.strictEqual(result.success, false);
     assert.ok(!result.output.includes('secret_password_123'), 'Should not leak command contents');
+  })) passed++; else failed++;
+
+  if (test('runCommand applies shell-specific quote-nesting handling', () => {
+    const result = utils.runCommand("node --version '\"' ; echo INJECTED # '\"'");
+    assert.strictEqual(result.success, process.platform === 'win32');
+    if (process.platform !== 'win32') assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand applies shell-specific escaped-quote handling', () => {
+    const result = utils.runCommand('node --version "\\"" ; echo INJECTED # "');
+    assert.strictEqual(result.success, process.platform === 'win32');
+    if (process.platform !== 'win32') assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks unclosed quote', () => {
+    const result = utils.runCommand('node --version "unclosed');
+    assert.strictEqual(result.success, false);
+    assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks Windows cmd.exe quoting bypasses on every host', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    const hostPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const cases = [
+        "node --version 'x & echo INJECTED'",
+        "node --version 'x | echo INJECTED'",
+        'node --version "x\\" & echo INJECTED & rem "',
+        'node --version \'"\' "& echo INJECTED"',
+        'node --version \'^"& echo INJECTED & rem ^"\'',
+        'node --version ^"& echo INJECTED ^"',
+        'node --version \'^^"safe" & echo INJECTED "safe^^"\'',
+      ];
+      for (const cmd of cases) {
+        const result = utils.runCommand(cmd);
+        assert.strictEqual(result.success, false, `Expected blocked on win32: ${cmd}`);
+        assert.ok(result.output.includes('metacharacters not allowed'), `Unexpected output for ${cmd}: ${result.output}`);
+      }
+      const execOptions = hostPlatform === 'win32' ? {} : { shell: process.env.SHELL || '/bin/sh' };
+      const benign = utils.runCommand('node -e "console.log(1);process.exit(0)"', execOptions);
+      assert.strictEqual(benign.success, true, 'Benign double-quoted argument should remain allowed on win32');
+    } finally {
+      Object.defineProperty(process, 'platform', originalDescriptor);
+    }
   })) passed++; else failed++;
 
   // ── Round 31: getGitModifiedFiles with empty patterns ──

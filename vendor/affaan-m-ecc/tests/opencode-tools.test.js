@@ -312,6 +312,108 @@ async function main() {
     ])
   }
 
+  for (const [lockFile, packageManager, prefix] of [
+    ["package-lock.json", "npm", "npm run test --"],
+    ["pnpm-lock.yaml", "pnpm", "pnpm test"],
+    ["yarn.lock", "yarn", "yarn test"],
+    ["bun.lockb", "bun", "bun test"],
+  ]) {
+    tests.push([
+      `run-tests: ${packageManager} forwards Vitest file filters without Jest options`,
+      async () => withTempProject([lockFile], async (projectDir) => {
+        fs.writeFileSync(path.join(projectDir, "package.json"), JSON.stringify({
+          scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" },
+        }))
+        const result = JSON.parse(await tools.runtests.execute(
+          { pattern: "src/math.test.ts", coverage: true, updateSnapshots: true },
+          createMockContext(projectDir)
+        ))
+        assert.strictEqual(result.testFramework, "vitest")
+        assert.strictEqual(result.packageManager, packageManager)
+        assert.strictEqual(result.command, `${prefix} --coverage -u src/math.test.ts`)
+      }),
+    ])
+  }
+
+  tests.push([
+    "run-tests: retains Jest filtering and unfiltered Vitest commands",
+    async () => withTempProject(["package-lock.json"], async (projectDir) => {
+      const packagePath = path.join(projectDir, "package.json")
+      fs.writeFileSync(packagePath, JSON.stringify({ devDependencies: { jest: "^29.0.0" } }))
+      const jest = JSON.parse(await tools.runtests.execute(
+        { pattern: "math.test.ts" }, createMockContext(projectDir)
+      ))
+      assert.strictEqual(jest.command, "npm run test -- --testPathPattern math.test.ts")
+      fs.writeFileSync(packagePath, JSON.stringify({ devDependencies: { vitest: "^3.0.0" } }))
+      const vitest = JSON.parse(await tools.runtests.execute({}, createMockContext(projectDir)))
+      assert.strictEqual(vitest.command, "npm run test")
+    }),
+  ])
+
+  // Jest's default reporters and Vitest's write coverage-final.json, not coverage-summary.json
+  tests.push([
+    "check-coverage: reads line coverage from coverage-final.json",
+    async () => withTempProject(["coverage/coverage-final.json"], async (projectDir) => {
+      const at = line => ({ start: { line, column: 0 }, end: { line, column: 9 } })
+      fs.writeFileSync(path.join(projectDir, "coverage/coverage-final.json"), JSON.stringify({
+        "/app/a.js": { path: "/app/a.js", statementMap: { 0: at(1), 1: at(1), 2: at(2), 3: at(3) }, s: { 0: 0, 1: 4, 2: 1, 3: 1 } },
+        "/app/b.js": { path: "/app/b.js", statementMap: { 0: at(1), 1: at(2) }, s: { 0: 1, 1: 0 } },
+        "/app/types.js": { path: "/app/types.js", statementMap: {}, s: {} },
+      }))
+      const result = JSON.parse(await tools.checkcoverage.execute({ threshold: 75 }, createMockContext(projectDir)))
+      assert.strictEqual(result.coverageFile, "coverage/coverage-final.json")
+      assert.deepStrictEqual(result.total, { lines: 5, covered: 4, percentage: 80 })
+      assert.strictEqual(result.passed, true)
+      assert.deepStrictEqual(result.uncoveredFiles, [{ file: "/app/b.js", lines: 2, covered: 1, percentage: 50 }])
+    }),
+  ])
+
+  tests.push([
+    "check-coverage: does not report 0% for a file in an unknown format",
+    async () => withTempProject(["coverage/coverage-final.json"], async (projectDir) => {
+      fs.writeFileSync(path.join(projectDir, "coverage/coverage-final.json"), "{}")
+      const result = JSON.parse(await tools.checkcoverage.execute({}, createMockContext(projectDir)))
+      assert.strictEqual(result.success, false)
+      assert.strictEqual(result.error, "No coverage report found")
+    }),
+  ])
+
+  tests.push([
+    "check-coverage: skips a malformed report and reads the next one",
+    async () => withTempProject(["coverage/coverage-summary.json", "coverage/coverage-final.json"], async (projectDir) => {
+      const write = (name, data) => fs.writeFileSync(path.join(projectDir, "coverage", name), JSON.stringify(data))
+      write("coverage-summary.json", { "/app/a.js": { statementMap: 7, s: null } })
+      write("coverage-final.json", { "/app/a.js": { statementMap: { 0: { start: { line: 1 } } }, s: { 0: 1 } } })
+      const result = JSON.parse(await tools.checkcoverage.execute({}, createMockContext(projectDir)))
+      assert.strictEqual(result.coverageFile, "coverage/coverage-final.json")
+      assert.deepStrictEqual(result.total, { lines: 1, covered: 1, percentage: 100 })
+    }),
+  ])
+
+  tests.push([
+    "check-coverage: does not pass when no lines were measured",
+    async () => withTempProject(["coverage/coverage-final.json"], async (projectDir) => {
+      fs.writeFileSync(path.join(projectDir, "coverage/coverage-final.json"), JSON.stringify({
+        "/app/types.js": { statementMap: {}, s: {} },
+      }))
+      const result = JSON.parse(await tools.checkcoverage.execute({}, createMockContext(projectDir)))
+      assert.deepStrictEqual(result.total, { lines: 0, covered: 0, percentage: 0 })
+      assert.strictEqual(result.passed, false)
+    }),
+  ])
+
+  tests.push([
+    "run-tests: unknown frameworks keep positional patterns and watch mode",
+    async () => withTempProject([], async (projectDir) => {
+      const result = JSON.parse(await tools.runtests.execute(
+        { pattern: "spec/example.test.js", watch: true }, createMockContext(projectDir)
+      ))
+      assert.strictEqual(result.packageManager, "npm")
+      assert.strictEqual(result.testFramework, "unknown")
+      assert.strictEqual(result.command, "npm run test -- --watch spec/example.test.js")
+    }),
+  ])
+
   // Run all tests
   let passed = 0
   let failed = 0
